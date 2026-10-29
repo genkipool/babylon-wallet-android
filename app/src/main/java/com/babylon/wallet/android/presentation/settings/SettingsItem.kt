@@ -197,6 +197,10 @@ sealed interface SettingsItem {
 
         data object LinkConnectionStatusIndicator : DebugSettingsItem
 
+        data object RadixConnectTransportSelection : DebugSettingsItem
+
+        data object IrohRelayServer : DebugSettingsItem
+
         data object InspectCloudBackups : DebugSettingsItem
 
         data object SecurityFactorSamples : DebugSettingsItem
@@ -208,6 +212,8 @@ sealed interface SettingsItem {
             return when (this) {
                 InspectProfile -> R.string.settings_debugSettings_inspectProfile
                 LinkConnectionStatusIndicator -> R.string.linkedConnectors_title
+                RadixConnectTransportSelection -> R.string.settings_debugSettings_radixConnectTransport
+                IrohRelayServer -> R.string.settings_debugSettings_irohRelayServer
                 InspectCloudBackups -> R.string.settings_debugSettings_inspectCloudBackups
                 SecurityFactorSamples -> R.string.settings_debugSettings_securityFactorSamples
                 ArculusTools -> R.string.settings_debugSettings_arculusTools
@@ -219,6 +225,8 @@ sealed interface SettingsItem {
             return when (this) {
                 InspectProfile -> com.babylon.wallet.android.designsystem.R.drawable.ic_personas
                 LinkConnectionStatusIndicator -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
+                RadixConnectTransportSelection -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
+                IrohRelayServer -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
                 InspectCloudBackups -> com.babylon.wallet.android.designsystem.R.drawable.ic_backup
                 SecurityFactorSamples -> com.babylon.wallet.android.designsystem.R.drawable.ic_security
                 ArculusTools -> com.babylon.wallet.android.designsystem.R.drawable.ic_security
@@ -229,6 +237,8 @@ sealed interface SettingsItem {
             fun values() = setOfNotNull(
                 InspectProfile,
                 LinkConnectionStatusIndicator,
+                RadixConnectTransportSelection,
+                IrohRelayServer,
                 InspectCloudBackups,
                 SecurityFactorSamples,
                 ArculusTools.takeIf { Flavors.isFullVersion() }

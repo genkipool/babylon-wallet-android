@@ -15,6 +15,7 @@ import com.babylon.wallet.android.presentation.settings.debug.arculus.arculusToo
 import com.babylon.wallet.android.presentation.settings.debug.backups.inspectGoogleBackups
 import com.babylon.wallet.android.presentation.settings.debug.factors.securityFactorSamples
 import com.babylon.wallet.android.presentation.settings.debug.profile.inspectProfile
+import com.babylon.wallet.android.presentation.settings.debug.radixconnect.irohRelayServer
 
 const val ROUTE_DEBUG_SETTINGS_SCREEN = "settings_debug_settings_screen"
 const val ROUTE_DEBUG_SETTINGS_GRAPH = "settings_debug_settings_graph"
@@ -56,6 +57,8 @@ fun NavGraphBuilder.debugSettings(
                     when (item) {
                         InspectProfile -> navController.inspectProfile()
                         SettingsItem.DebugSettingsItem.LinkConnectionStatusIndicator -> {}
+                        SettingsItem.DebugSettingsItem.RadixConnectTransportSelection -> {}
+                        SettingsItem.DebugSettingsItem.IrohRelayServer -> navController.irohRelayServer()
                         SettingsItem.DebugSettingsItem.InspectCloudBackups -> navController.inspectGoogleBackups()
                         SettingsItem.DebugSettingsItem.SecurityFactorSamples -> navController.securityFactorSamples()
                         SettingsItem.DebugSettingsItem.ArculusTools -> navController.arculusTools()
@@ -64,6 +67,9 @@ fun NavGraphBuilder.debugSettings(
             )
         }
         arculusTools(
+            onBackClick = { navController.popBackStack() }
+        )
+        irohRelayServer(
             onBackClick = { navController.popBackStack() }
         )
         inspectProfile(

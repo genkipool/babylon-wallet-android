@@ -18,8 +18,10 @@ import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnectionFactory
+import rdx.works.peerdroid.data.CompositePeerdroidConnector
 import rdx.works.peerdroid.data.PeerdroidConnector
 import rdx.works.peerdroid.data.PeerdroidConnectorImpl
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import javax.inject.Singleton
 
 @Module
@@ -78,12 +80,32 @@ object PeerdroidConnectorModule {
 
     @Provides
     @Singleton
-    internal fun providePeerdroidConnector(
+    @WebRtcTransport
+    internal fun provideWebRtcPeerdroidConnector(
         @ApplicationContext applicationContext: Context,
         @ApplicationScope applicationScope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher
     ): PeerdroidConnector = PeerdroidConnectorImpl(
         applicationContext = applicationContext,
+        applicationScope = applicationScope,
+        ioDispatcher = ioDispatcher
+    )
+
+    /**
+     * The connector the app uses: WebRTC and/or iroh, following [RadixConnectTransportSettings].
+     */
+    @Provides
+    @Singleton
+    internal fun providePeerdroidConnector(
+        @WebRtcTransport webRtcConnector: PeerdroidConnector,
+        @IrohTransport irohConnector: PeerdroidConnector,
+        settings: RadixConnectTransportSettings,
+        @ApplicationScope applicationScope: CoroutineScope,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher
+    ): PeerdroidConnector = CompositePeerdroidConnector(
+        webRtcConnector = webRtcConnector,
+        irohConnector = irohConnector,
+        settings = settings,
         applicationScope = applicationScope,
         ioDispatcher = ioDispatcher
     )

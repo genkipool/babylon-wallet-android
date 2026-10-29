@@ -1,0 +1,102 @@
+package rdx.works.peerdroid.data.iroh
+
+import com.radixdlt.sargon.RadixConnectPassword
+import rdx.works.peerdroid.data.runCatchingCancellable
+import rdx.works.peerdroid.domain.MessageNotSentException
+import timber.log.Timber
+
+/**
+ * Relay settings of the iroh library. The only iroh type the app sees (for the debug settings).
+ */
+interface IrohRelayConfig {
+
+    /**
+     * The relay used when none is configured.
+     */
+    fun defaultRelayUrl(): String
+
+    /**
+     * Returns null when [relayUrl] is usable, otherwise why it is not.
+     */
+    fun validateRelayUrl(relayUrl: String): String?
+}
+
+/**
+ * Starts iroh sessions. The only seam between peerdroid and the native iroh library, so that everything built on
+ * top of it can be tested without native code.
+ */
+internal interface IrohSessionFactory : IrohRelayConfig {
+
+    /**
+     * Starts the wallet end of the link secured by [password], through [relayUrl] (null: [defaultRelayUrl]).
+     * The session connects (and reconnects) in the background; it is not connected yet when this returns.
+     */
+    suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle
+}
+
+/**
+ * One end of a Radix Connect link over iroh.
+ */
+internal interface IrohSessionHandle {
+
+    /**
+     * Waits for the next event, or returns null once the session has been shut down.
+     *
+     * Taking a message from here confirms it to the peer, so only call it when the message can be handed over.
+     * Cancel-safe: a cancelled call neither loses nor confirms a message.
+     */
+    suspend fun nextEvent(): IrohEvent?
+
+    /**
+     * The current connection status, without taking any event.
+     */
+    fun status(): IrohConnectionStatus
+
+    /**
+     * Sends [message] and waits until the peer confirmed it.
+     *
+     * @throws MessageNotSentException when nothing was sent (not connected, or shut down) and the message may be
+     * sent over another transport. Any other exception means the message may have been delivered, or must not be
+     * sent again for another reason.
+     */
+    suspend fun send(message: String)
+
+    /**
+     * Tells the session the device's network changed.
+     */
+    suspend fun networkChanged()
+
+    /**
+     * Closes the connection (telling the peer) and frees the native resources. Idempotent.
+     */
+    suspend fun shutdownAndClose()
+}
+
+internal enum class IrohConnectionStatus {
+    CONNECTING,
+    CONNECTED,
+    DISCONNECTED
+}
+
+internal sealed interface IrohEvent {
+
+    data class StateChanged(val status: IrohConnectionStatus) : IrohEvent
+
+    class Message(val message: String) : IrohEvent {
+        // Never expose the message contents through logs.
+        override fun toString(): String = "Message(length=${message.length})"
+    }
+}
+
+/**
+ * The relay URL a session should use for the stored [relayUrl]: null (the library default) when nothing usable is
+ * stored, or when it cannot be validated. The settings UI only stores valid URLs; this guards against anything else.
+ */
+internal fun IrohRelayConfig.resolveRelayUrl(relayUrl: String?): String? {
+    val candidate = relayUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val error = runCatchingCancellable { validateRelayUrl(candidate) }
+        .getOrElse { exception -> "it could not be validated (${exception.javaClass.simpleName})" }
+        ?: return candidate
+    Timber.w("🧊 ignoring the configured iroh relay ($error), using the default relay")
+    return null
+}

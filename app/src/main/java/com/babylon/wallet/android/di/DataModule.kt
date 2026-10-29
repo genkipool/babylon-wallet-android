@@ -6,6 +6,7 @@ import com.babylon.wallet.android.data.dapp.IncomingRequestRepository
 import com.babylon.wallet.android.data.dapp.IncomingRequestRepositoryImpl
 import com.babylon.wallet.android.data.dapp.LedgerMessenger
 import com.babylon.wallet.android.data.dapp.LedgerMessengerImpl
+import com.babylon.wallet.android.data.dapp.RadixConnectTransportSettingsImpl
 import com.babylon.wallet.android.data.repository.dapps.DAppDirectoryRepository
 import com.babylon.wallet.android.data.repository.dapps.DAppDirectoryRepositoryImpl
 import com.babylon.wallet.android.data.repository.dapps.WellKnownDAppDefinitionRepository
@@ -38,6 +39,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import rdx.works.core.preferences.PreferencesManager
 import rdx.works.core.preferences.PreferencesManagerImpl
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import javax.inject.Singleton
 
 @Suppress("TooManyFunctions")
@@ -114,6 +116,12 @@ interface DataModule {
     fun bindPreferenceManager(
         preferencesManager: PreferencesManagerImpl
     ): PreferencesManager
+
+    @Binds
+    @Singleton
+    fun bindRadixConnectTransportSettings(
+        settings: RadixConnectTransportSettingsImpl
+    ): RadixConnectTransportSettings
 
     @Binds
     @Singleton

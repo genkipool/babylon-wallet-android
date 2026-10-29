@@ -11,6 +11,18 @@
     <string name="settings_debugSettings_inspectCloudBackups" translatable="false">Inspect Cloud Backups</string>
     <string name="settings_debugSettings_securityFactorSamples" translatable="false">Security Factor Samples</string>
     <string name="settings_debugSettings_arculusTools" translatable="false">Arculus Tools</string>
+    <string name="settings_debugSettings_radixConnectTransport" translatable="false">Radix Connect Transport</string>
+    <string name="settings_debugSettings_radixConnectTransport_webRtc" translatable="false">WebRTC</string>
+    <string name="settings_debugSettings_radixConnectTransport_iroh" translatable="false">iroh</string>
+    <string name="settings_debugSettings_radixConnectTransport_webRtcAndIroh" translatable="false">WebRTC and iroh</string>
+    <string name="settings_debugSettings_irohRelayServer" translatable="false">iroh Relay Server</string>
+    <string name="settings_debugSettings_irohRelayServer_default" translatable="false">Default relay</string>
+    <string name="settings_debugSettings_irohRelayServer_url" translatable="false">Relay server URL</string>
+    <string name="settings_debugSettings_irohRelayServer_defaultUrl" translatable="false">Default: %1$s</string>
+    <string name="settings_debugSettings_irohRelayServer_defaultUnavailable" translatable="false">The iroh library is not available on this device</string>
+    <string name="settings_debugSettings_irohRelayServer_info" translatable="false">Leave empty to use the default relay. Use https://, or http:// only for a relay on your machine or local network. The Connector Extension must use the same relay.</string>
+    <string name="settings_debugSettings_irohRelayServer_invalid" translatable="false">Invalid relay URL: %1$s</string>
+    <string name="settings_debugSettings_irohRelayServer_useDefault" translatable="false">Use Default Relay</string>
     <string name="no_email_client_installed" translatable="false">No email client installed</string>
     <string name="export_logs_title" translatable="false">Export Logs</string>
     <string name="export_logs_message" translatable="false">Save Radix Wallet\'s logs to a file.</string>

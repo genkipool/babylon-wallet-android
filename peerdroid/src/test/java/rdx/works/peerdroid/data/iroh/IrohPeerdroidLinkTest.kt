@@ -1,0 +1,189 @@
+package rdx.works.peerdroid.data.iroh
+
+import com.radixdlt.sargon.P2pLink
+import com.radixdlt.sargon.PublicKey
+import com.radixdlt.sargon.Signature
+import com.radixdlt.sargon.annotation.UsesSampleValues
+import com.radixdlt.sargon.samples.sample
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import rdx.works.peerdroid.data.PeerdroidLink
+import rdx.works.peerdroid.data.fakes.FakeIrohConnector
+import rdx.works.peerdroid.data.fakes.FakeIrohSessionFactory
+import rdx.works.peerdroid.data.fakes.FakeTransportSettings
+import rdx.works.peerdroid.data.fakes.transportProfile
+import rdx.works.peerdroid.domain.ConnectionIdHolder
+import rdx.works.peerdroid.domain.MessageNotSentException
+import java.util.concurrent.TimeoutException
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+@OptIn(ExperimentalCoroutinesApi::class, UsesSampleValues::class)
+class IrohPeerdroidLinkTest {
+
+    private val factory = FakeIrohSessionFactory()
+    private val settings = FakeTransportSettings(relayUrl = "https://relay.example.com")
+    private val irohConnector = FakeIrohConnector()
+
+    private val p2pLink = P2pLink.sample()
+    private val connectionId = ConnectionIdHolder(p2pLink).id
+    private val linkClient = PeerdroidLink.LinkClientExchangeInteraction(
+        publicKey = PublicKey.Ed25519.sample(),
+        signature = Signature.Ed25519.sample()
+    )
+
+    private fun TestScope.link(connectTimeout: Duration = 60.seconds) = IrohPeerdroidLink(
+        sessionFactory = factory,
+        irohConnector = irohConnector,
+        settings = settings,
+        ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        connectTimeout = connectTimeout
+    )
+
+    private fun listener(onConnected: suspend (String) -> Result<Unit>) = object : PeerdroidLink.ConnectionListener {
+        override suspend fun completeLinking(connectionId: String): Result<Unit> = onConnected(connectionId)
+    }
+
+    @Test
+    fun `the link client message is sent once the connector extension is connected`() = runTest {
+        val sut = link()
+        var completedConnectionId: String? = null
+
+        val result = async {
+            sut.addConnection(
+                p2pLink = p2pLink,
+                p2pTransportProfile = transportProfile,
+                connectionListener = listener { id ->
+                    completedConnectionId = id
+                    sut.sendMessage(id, linkClient)
+                }
+            )
+        }
+        runCurrent()
+
+        val session = factory.sessions.single()
+        assertEquals(ConnectionIdHolder(p2pLink.connectionPassword), session.connectionId)
+        assertEquals("https://relay.example.com", session.relayUrl)
+        assertNull(completedConnectionId)
+
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTING))
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+
+        assertTrue(result.await().isSuccess)
+        assertEquals(connectionId, completedConnectionId)
+        assertEquals(listOf(Json.encodeToString(linkClient)), session.sentMessages)
+        assertTrue(session.isShutDown)
+    }
+
+    @Test
+    fun `the linking session is read until it is shut down`() = runTest {
+        val sut = link()
+        var pendingReadsWhileCompleting = -1
+
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener { id ->
+                pendingReadsWhileCompleting = factory.sessions.single().pendingReads
+                sut.sendMessage(id, linkClient)
+            })
+        }
+        runCurrent()
+        val session = factory.sessions.single()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+
+        assertTrue(result.await().isSuccess)
+        assertEquals(1, pendingReadsWhileCompleting)
+        assertTrue(session.isShutDown)
+        assertEquals(0, session.pendingReads)
+    }
+
+    @Test
+    fun `the regular session of the link is paused while linking`() = runTest {
+        val sut = link()
+
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener { id -> sut.sendMessage(id, linkClient) })
+        }
+        runCurrent()
+        assertEquals(listOf(connectionId), irohConnector.pausedIds)
+        assertTrue(irohConnector.resumedIds.isEmpty())
+
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        result.await()
+
+        assertEquals(listOf(connectionId), irohConnector.resumedIds)
+    }
+
+    @Test
+    fun `linking fails when the connector extension cannot be reached in time`() = runTest {
+        val sut = link(connectTimeout = 5.seconds)
+        var isLinkingCompleted = false
+
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener {
+                isLinkingCompleted = true
+                Result.success(Unit)
+            })
+        }
+        advanceTimeBy(6.seconds)
+
+        assertTrue(result.await().exceptionOrNull() is TimeoutException)
+        assertFalse(isLinkingCompleted)
+        assertTrue(factory.sessions.single().isShutDown)
+        assertEquals(listOf(connectionId), irohConnector.resumedIds)
+    }
+
+    @Test
+    fun `linking fails when the session ends before connecting`() = runTest {
+        val sut = link()
+
+        val result = async { sut.addConnection(p2pLink, transportProfile, listener { Result.success(Unit) }) }
+        runCurrent()
+        factory.sessions.single().shutdownAndClose()
+
+        assertTrue(result.await().isFailure)
+    }
+
+    @Test
+    fun `linking fails when the session cannot start`() = runTest {
+        factory.startError = IllegalStateException("invalid relay URL")
+        val sut = link()
+
+        val result = sut.addConnection(p2pLink, transportProfile, listener { Result.success(Unit) })
+
+        assertTrue(result.isFailure)
+        assertEquals(listOf(connectionId), irohConnector.resumedIds)
+    }
+
+    @Test
+    fun `a failure to complete the linking is reported and the session is closed`() = runTest {
+        val sut = link()
+        val error = IllegalStateException("could not save the link")
+
+        val result = async { sut.addConnection(p2pLink, transportProfile, listener { Result.failure(error) }) }
+        runCurrent()
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+
+        assertEquals(error, result.await().exceptionOrNull())
+        assertTrue(factory.sessions.single().isShutDown)
+    }
+
+    @Test
+    fun `the link client message cannot be sent outside of a linking`() = runTest {
+        val sut = link()
+
+        val result = sut.sendMessage(connectionId, linkClient)
+
+        assertTrue(result.exceptionOrNull() is MessageNotSentException)
+    }
+}

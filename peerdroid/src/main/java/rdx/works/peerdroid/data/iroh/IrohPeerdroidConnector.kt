@@ -1,0 +1,507 @@
+@file:Suppress("TooManyFunctions")
+
+package rdx.works.peerdroid.data.iroh
+
+import com.radixdlt.sargon.P2pTransportProfile
+import com.radixdlt.sargon.RadixConnectPassword
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import rdx.works.peerdroid.data.PeerdroidConnector
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
+import rdx.works.peerdroid.data.runCatchingCancellable
+import rdx.works.peerdroid.domain.ConnectionIdHolder
+import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.MessageNotSentException
+import rdx.works.peerdroid.domain.PeerConnectionStatus
+import timber.log.Timber
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * The iroh transport of Radix Connect.
+ */
+internal interface IrohConnector : PeerdroidConnector {
+
+    /**
+     * Runs [block] while the session of [connectionId] is stopped, so that another session using the same password,
+     * hence the same iroh endpoint key (the linking session), does not compete with it at the relay.
+     *
+     * Afterwards the session is started again if it was running or was requested in the meantime, unless the link was
+     * deleted or the connector terminated in the meantime.
+     */
+    suspend fun <T> withSessionPaused(connectionId: ConnectionIdHolder, block: suspend () -> T): T
+}
+
+/**
+ * [PeerdroidConnector] over iroh: one wallet session per linked connector extension, keyed like the WebRTC
+ * connections by [ConnectionIdHolder] (the hash of the link's password).
+ *
+ * - Connection states are reported as [PeerConnectionStatus.OPEN] when connected and [PeerConnectionStatus.CLOSED]
+ *   otherwise. A wallet session stays "connecting" for as long as it keeps dialing a connector extension that is not
+ *   running (WebRTC reports that case as closed or not at all), and consumers such as
+ *   `PeerdroidClient.openConnectionIds` wait until no connection is [PeerConnectionStatus.CONNECTING].
+ * - Each link has its own lock: a new session never starts before the previous one (which has the same endpoint key)
+ *   finished closing, and the slow close of one link never holds up the others.
+ * - The library confirms a message to the connector extension when it is taken from the session. Events are only
+ *   taken while somebody collects [dataChannelMessagesFromRemoteClients]; meanwhile messages stay unconfirmed (the
+ *   extension retries them) and the connection status is polled instead.
+ */
+internal class IrohPeerdroidConnector(
+    private val sessionFactory: IrohSessionFactory,
+    private val settings: RadixConnectTransportSettings,
+    private val networkChangeMonitor: NetworkChangeMonitor,
+    private val applicationScope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher
+) : IrohConnector {
+
+    // Not a data class: it holds the password, which must never end up in a log through toString().
+    private class Session(
+        val connectionId: ConnectionIdHolder,
+        val password: RadixConnectPassword,
+        val relayUrl: String?,
+        val generation: Long,
+        val handle: IrohSessionHandle
+    ) {
+        var eventsJob: Job? = null
+    }
+
+    // A link to start once its pause ends.
+    private class ResumeRequest(val password: RadixConnectPassword, val generation: Long)
+
+    // The lifecycle of one link. Its mutex serialises the link's start, stop, pause and resume.
+    private class Link {
+        val mutex = Mutex()
+
+        // The fields are written while holding the mutex.
+        @Volatile
+        var session: Session? = null
+        var pauseCount = 0
+        var resumeRequest: ResumeRequest? = null
+    }
+
+    private sealed interface NextEvent {
+        class Taken(val event: IrohEvent) : NextEvent
+        data object CollectorsGone : NextEvent
+        data object Ended : NextEvent
+    }
+
+    private val links = ConcurrentHashMap<ConnectionIdHolder, Link>()
+
+    // The running sessions, for reads without locking. Written while holding the link's mutex.
+    private val sessions = ConcurrentHashMap<ConnectionIdHolder, Session>()
+
+    // Incremented by every terminate: sessions and resume requests of older generations are dropped.
+    private val generation = AtomicLong(0)
+
+    private val watchLock = Any()
+
+    // Guarded by watchLock: observes network and relay changes while any session runs.
+    private var watchJob: Job? = null
+
+    private val status = MutableStateFlow(emptyMap<String, PeerConnectionStatus>())
+
+    // No buffer: emitting returns once a collector has the message.
+    private val messages = MutableSharedFlow<DataChannelWrapperEvent>()
+
+    override val anyChannelConnected: Flow<Boolean> = status
+        .map { statuses -> statuses.containsValue(PeerConnectionStatus.OPEN) }
+        .distinctUntilChanged()
+
+    override val peerConnectionStatus: Flow<Map<String, PeerConnectionStatus>> = status.asStateFlow()
+
+    override val dataChannelMessagesFromRemoteClients: SharedFlow<DataChannelWrapperEvent> = messages.asSharedFlow()
+
+    override suspend fun connectToConnectorExtension(
+        p2pTransportProfile: P2pTransportProfile,
+        encryptionKey: RadixConnectPassword
+    ): Result<Unit> = withContext(ioDispatcher) {
+        val connectionId = ConnectionIdHolder(encryptionKey)
+        val link = link(connectionId)
+        val requestGeneration = generation.get()
+        val result = link.mutex.withLock {
+            val session = link.session
+            when {
+                session != null && session.generation >= requestGeneration -> Result.success(Unit)
+                link.pauseCount > 0 -> {
+                    link.resumeRequest = ResumeRequest(password = encryptionKey, generation = requestGeneration)
+                    Result.success(Unit)
+                }
+
+                else -> {
+                    // A session from before the last terminate is being dropped by it: replace it now.
+                    session?.let { stopSession(link, it) }
+                    startSession(link, connectionId, encryptionKey, requestGeneration)
+                }
+            }
+        }
+        updateWatching()
+        result
+    }
+
+    override suspend fun deleteConnector(connectionId: ConnectionIdHolder) {
+        withContext(ioDispatcher) {
+            val link = links[connectionId]
+            if (link == null) {
+                status.update { statuses -> statuses - connectionId.id }
+            } else {
+                link.mutex.withLock {
+                    link.resumeRequest = null
+                    link.session?.let { session -> stopSession(link, session) }
+                    status.update { statuses -> statuses - connectionId.id }
+                }
+            }
+            updateWatching()
+        }
+    }
+
+    override fun terminateConnectionToConnectorExtension() {
+        // Everything from before this call is dropped, link by link and concurrently; a link connected after it is
+        // kept (it gets the new generation).
+        val terminatedGeneration = generation.getAndIncrement()
+        applicationScope.launch(ioDispatcher) {
+            coroutineScope {
+                links.forEach { (connectionId, link) ->
+                    launch { terminateLink(connectionId, link, terminatedGeneration) }
+                }
+            }
+            updateWatching()
+        }
+    }
+
+    override suspend fun sendDataChannelMessageToRemoteClient(remoteConnectorId: String, message: String): Result<Unit> {
+        val session = sessions[ConnectionIdHolder(remoteConnectorId)]
+            ?: return Result.failure(MessageNotSentException("no iroh session for connector $remoteConnectorId"))
+        return send(session, message)
+    }
+
+    override suspend fun sendDataChannelMessageToAllRemoteClients(message: String): Result<Unit> {
+        val connectedSessions = sessions.values.filter { session ->
+            status.value[session.connectionId.id] == PeerConnectionStatus.OPEN
+        }
+        if (connectedSessions.isEmpty()) {
+            return Result.failure(MessageNotSentException("no connector is connected over iroh"))
+        }
+
+        val results = coroutineScope {
+            connectedSessions.map { session -> async { send(session, message) } }.awaitAll()
+        }
+        return results.firstOrNull { it.isSuccess }
+            // A failure that may have delivered the message wins over "not sent", so nobody sends it again.
+            ?: results.firstOrNull { it.exceptionOrNull() !is MessageNotSentException }
+            ?: results.first()
+    }
+
+    override suspend fun <T> withSessionPaused(connectionId: ConnectionIdHolder, block: suspend () -> T): T {
+        // Not cancellable, so that a pause that took effect is always followed by its resume.
+        withContext(NonCancellable) { pause(connectionId) }
+        try {
+            return block()
+        } finally {
+            withContext(NonCancellable) { resume(connectionId) }
+        }
+    }
+
+    private fun link(connectionId: ConnectionIdHolder): Link = links.computeIfAbsent(connectionId) { Link() }
+
+    private suspend fun send(session: Session, message: String): Result<Unit> = runCatchingCancellable {
+        withContext(ioDispatcher) { session.handle.send(message) }
+    }.onFailure { error ->
+        Timber.w("🧊 failed to send a message to connector ${session.connectionId.id}: ${error.javaClass.simpleName}")
+    }
+
+    private suspend fun terminateLink(connectionId: ConnectionIdHolder, link: Link, terminatedGeneration: Long) {
+        link.mutex.withLock {
+            if ((link.resumeRequest?.generation ?: Long.MAX_VALUE) <= terminatedGeneration) {
+                link.resumeRequest = null
+            }
+            link.session
+                ?.takeIf { session -> session.generation <= terminatedGeneration }
+                ?.let { session -> stopSession(link, session) }
+            if (link.session == null) {
+                status.update { statuses -> statuses - connectionId.id }
+            }
+        }
+    }
+
+    private suspend fun pause(connectionId: ConnectionIdHolder) = withContext(ioDispatcher) {
+        val link = link(connectionId)
+        link.mutex.withLock {
+            link.pauseCount++
+            link.session?.let { session ->
+                Timber.d("🧊 pausing the session of connector ${connectionId.id}")
+                if (session.generation >= generation.get()) {
+                    link.resumeRequest = ResumeRequest(password = session.password, generation = session.generation)
+                }
+                stopSession(link, session)
+                setStatus(connectionId, PeerConnectionStatus.CLOSED)
+            }
+        }
+        updateWatching()
+    }
+
+    private suspend fun resume(connectionId: ConnectionIdHolder) = withContext(ioDispatcher) {
+        val link = link(connectionId)
+        link.mutex.withLock {
+            link.pauseCount = (link.pauseCount - 1).coerceAtLeast(0)
+            val request = link.resumeRequest
+            if (link.pauseCount > 0 || request == null) return@withLock
+
+            link.resumeRequest = null
+            // Not after a terminate that happened during the pause.
+            if (request.generation >= generation.get() && link.session == null) {
+                Timber.d("🧊 resuming the session of connector ${connectionId.id}")
+                startSession(link, connectionId, request.password, request.generation)
+            }
+        }
+        updateWatching()
+    }
+
+    // Requires the link's mutex.
+    private suspend fun startSession(
+        link: Link,
+        connectionId: ConnectionIdHolder,
+        password: RadixConnectPassword,
+        sessionGeneration: Long
+    ): Result<Unit> {
+        val (relayUrl, handle) = runCatchingCancellable {
+            val relayUrl = currentRelayUrl()
+            relayUrl to sessionFactory.startWalletSession(password = password, relayUrl = relayUrl)
+        }.getOrElse { error ->
+            Timber.w("🧊 failed to start the session of connector ${connectionId.id}: ${error.describe()}")
+            return Result.failure(error)
+        }
+
+        val session = Session(
+            connectionId = connectionId,
+            password = password,
+            relayUrl = relayUrl,
+            generation = sessionGeneration,
+            handle = handle
+        )
+        link.session = session
+        sessions[connectionId] = session
+        setStatus(connectionId, PeerConnectionStatus.CLOSED)
+        session.eventsJob = applicationScope.launch(ioDispatcher) { readEvents(link, session) }
+        Timber.d("🧊 started the session of connector ${connectionId.id}")
+        return Result.success(Unit)
+    }
+
+    // Requires the link's mutex, held until the session is closed. Leaves the status of the connection to the caller.
+    private suspend fun stopSession(link: Link, session: Session) {
+        link.session = null
+        sessions.remove(session.connectionId, session)
+        session.eventsJob?.cancel()
+        release(session.handle)
+        Timber.d("🧊 stopped the session of connector ${session.connectionId.id}")
+    }
+
+    private suspend fun release(handle: IrohSessionHandle) = withContext(NonCancellable) {
+        runCatchingCancellable { handle.shutdownAndClose() }
+            .onFailure { error -> Timber.w("🧊 failed to shut down a session: ${error.describe()}") }
+    }
+
+    private suspend fun readEvents(link: Link, session: Session) {
+        runCatchingCancellable { runEventLoop(session) }.onFailure { error ->
+            Timber.w("🧊 failed to read the events of connector ${session.connectionId.id}: ${error.describe()}")
+        }
+        onSessionEnded(link, session)
+    }
+
+    // The only reader of the session's events, for its whole life. It does nothing slow: messages are handed over
+    // to the collectors, waiting only for them to take each one.
+    private suspend fun runEventLoop(session: Session) {
+        var isRunning = true
+        while (isRunning) {
+            awaitCollector(session)
+            when (val next = nextEventWhileCollected(session.handle)) {
+                is NextEvent.Taken -> when (val event = next.event) {
+                    is IrohEvent.StateChanged -> updateStatus(session, event.status)
+                    is IrohEvent.Message -> deliver(session, event)
+                }
+
+                NextEvent.CollectorsGone -> Unit
+                NextEvent.Ended -> isRunning = false
+            }
+        }
+    }
+
+    // While nobody collects the messages, nothing is taken from the session: its status is polled instead.
+    private suspend fun awaitCollector(session: Session) {
+        if (messages.subscriptionCount.value > 0) return
+
+        coroutineScope {
+            val statusPolling = launch {
+                while (isActive) {
+                    runCatchingCancellable { session.handle.status() }.onSuccess { updateStatus(session, it) }
+                    delay(STATUS_POLL_INTERVAL)
+                }
+            }
+            messages.subscriptionCount.first { count -> count > 0 }
+            statusPolling.cancel()
+        }
+    }
+
+    // Takes the next event, unless every collector goes away first: the cancelled call takes nothing.
+    private suspend fun nextEventWhileCollected(handle: IrohSessionHandle): NextEvent = coroutineScope {
+        val nextEvent = async { handle.nextEvent() }
+        val collectorsWatch = launch {
+            messages.subscriptionCount.first { count -> count == 0 }
+            nextEvent.cancel()
+        }
+        try {
+            nextEvent.await()?.let { event -> NextEvent.Taken(event) } ?: NextEvent.Ended
+        } catch (expected: CancellationException) {
+            // Rethrows when it is this coroutine that is cancelled.
+            currentCoroutineContext().ensureActive()
+            NextEvent.CollectorsGone
+        } finally {
+            collectorsWatch.cancel()
+        }
+    }
+
+    // The message is confirmed already: hand it over, waiting for a collector if the last one just went away. It
+    // can only be lost if the last collector goes away in the instant between these two steps.
+    private suspend fun deliver(session: Session, message: IrohEvent.Message) {
+        awaitCollector(session)
+        messages.emit(
+            DataChannelWrapperEvent.MessageFromRemoteConnectionId(
+                connectionIdHolder = session.connectionId,
+                messageInJsonString = message.message
+            )
+        )
+    }
+
+    // The session ended without being stopped by this class.
+    private suspend fun onSessionEnded(link: Link, session: Session) {
+        link.mutex.withLock {
+            if (link.session !== session) return@withLock
+
+            Timber.w("🧊 the session of connector ${session.connectionId.id} ended")
+            link.session = null
+            sessions.remove(session.connectionId, session)
+            setStatus(session.connectionId, PeerConnectionStatus.CLOSED)
+            release(session.handle)
+        }
+        updateWatching()
+    }
+
+    private fun updateStatus(session: Session, connectionStatus: IrohConnectionStatus) {
+        val connectionId = session.connectionId.id
+        val peerConnectionStatus = when (connectionStatus) {
+            IrohConnectionStatus.CONNECTED -> PeerConnectionStatus.OPEN
+            IrohConnectionStatus.CONNECTING, IrohConnectionStatus.DISCONNECTED -> PeerConnectionStatus.CLOSED
+        }
+        val previousStatus = status.value[connectionId]
+        // Checked inside the atomic update: a session stopped concurrently (removed from `sessions` before its
+        // status is changed) can never overwrite the status written for it.
+        status.update { statuses ->
+            if (sessions[session.connectionId] === session) statuses + (connectionId to peerConnectionStatus) else statuses
+        }
+        if (previousStatus != peerConnectionStatus) {
+            Timber.d("🧊 connector $connectionId is now $connectionStatus")
+        }
+    }
+
+    private fun setStatus(connectionId: ConnectionIdHolder, peerConnectionStatus: PeerConnectionStatus) {
+        status.update { statuses -> statuses + (connectionId.id to peerConnectionStatus) }
+    }
+
+    // Observes network and relay changes exactly while any session runs.
+    private fun updateWatching() {
+        synchronized(watchLock) {
+            if (sessions.isEmpty()) {
+                watchJob?.cancel()
+                watchJob = null
+            } else if (watchJob?.isActive != true) {
+                watchJob = applicationScope.launch(ioDispatcher) { watchNetworkAndRelay() }
+            }
+        }
+    }
+
+    private suspend fun watchNetworkAndRelay() = coroutineScope {
+        launch {
+            networkChangeMonitor.changes().collectLatest {
+                // Network changes arrive in bursts (available, link properties...): report each burst once.
+                delay(NETWORK_CHANGE_DEBOUNCE)
+                notifyNetworkChanged()
+            }
+        }
+        launch {
+            settings.irohRelayUrl
+                .map { relayUrl -> sessionFactory.resolveRelayUrl(relayUrl) }
+                .distinctUntilChanged()
+                .collect { relayUrl -> applyRelayUrl(relayUrl) }
+        }
+    }
+
+    private suspend fun notifyNetworkChanged() {
+        val currentSessions = sessions.values.toList()
+        if (currentSessions.isEmpty()) return
+
+        Timber.d("🧊 network changed, notifying ${currentSessions.size} session(s)")
+        coroutineScope {
+            currentSessions.forEach { session ->
+                launch { runCatchingCancellable { session.handle.networkChanged() } }
+            }
+        }
+    }
+
+    // Restarts the sessions that use another relay, link by link and concurrently. Not children of the watch job,
+    // which ends when the last session stops.
+    private fun applyRelayUrl(relayUrl: String?) {
+        links.forEach { (connectionId, link) ->
+            if (link.session?.let { session -> session.relayUrl != relayUrl } == true) {
+                applicationScope.launch(ioDispatcher) { restartSession(connectionId, link, relayUrl) }
+            }
+        }
+    }
+
+    private suspend fun restartSession(connectionId: ConnectionIdHolder, link: Link, relayUrl: String?) {
+        link.mutex.withLock {
+            val session = link.session?.takeIf { it.relayUrl != relayUrl } ?: return@withLock
+
+            Timber.d("🧊 the relay changed, restarting the session of connector ${connectionId.id}")
+            stopSession(link, session)
+            startSession(link, connectionId, session.password, session.generation).onFailure {
+                setStatus(connectionId, PeerConnectionStatus.CLOSED)
+            }
+        }
+        updateWatching()
+    }
+
+    private suspend fun currentRelayUrl(): String? = sessionFactory.resolveRelayUrl(settings.irohRelayUrl.first())
+
+    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
+
+    companion object {
+        private val NETWORK_CHANGE_DEBOUNCE = 500.milliseconds
+        private val STATUS_POLL_INTERVAL = 1.seconds
+    }
+}

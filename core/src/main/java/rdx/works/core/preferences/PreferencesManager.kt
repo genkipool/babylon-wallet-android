@@ -16,11 +16,13 @@ import com.radixdlt.sargon.extensions.hexToBagOfBytes
 import com.radixdlt.sargon.extensions.init
 import com.radixdlt.sargon.extensions.string
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import rdx.works.core.BuildConfig
 import rdx.works.core.di.NonEncryptedPreferences
+import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.core.domain.ThemeSelection
 import rdx.works.core.domain.cloudbackup.LastCloudBackupEvent
 import java.time.Instant
@@ -40,6 +42,16 @@ interface PreferencesManager {
     val showRelinkConnectorsAfterProfileRestore: Flow<Boolean>
     val isEulaAccepted: Flow<Boolean>
     val themeSelection: Flow<ThemeSelection>
+
+    /**
+     * The transport(s) Radix Connect uses. Defaults to [RadixConnectTransport.DEFAULT].
+     */
+    val radixConnectTransport: Flow<RadixConnectTransport>
+
+    /**
+     * The iroh relay server Radix Connect uses, or null to use the library's default relay.
+     */
+    val irohRelayUrl: Flow<String?>
 
     suspend fun updateLastCloudBackupEvent(lastCloudBackupEvent: LastCloudBackupEvent)
 
@@ -78,6 +90,14 @@ interface PreferencesManager {
     suspend fun setShowRelinkConnectorsAfterProfileRestore(show: Boolean)
 
     suspend fun setThemeSelection(themeSelection: ThemeSelection)
+
+    suspend fun setRadixConnectTransport(transport: RadixConnectTransport)
+
+    /**
+     * Stores the iroh relay server URL. A null or blank [url] removes it, so that the default relay is used.
+     * The URL is expected to be validated by the caller.
+     */
+    suspend fun setIrohRelayUrl(url: String?)
 
     suspend fun clearShowRelinkConnectors()
 
@@ -123,6 +143,18 @@ class PreferencesManagerImpl @Inject constructor(
                 ThemeSelection.fromLiteral(it)
             } ?: ThemeSelection.DEFAULT
         }
+
+    override val radixConnectTransport: Flow<RadixConnectTransport> = dataStore.data
+        .map { preferences ->
+            RadixConnectTransport.fromLiteral(preferences[KEY_RADIX_CONNECT_TRANSPORT])
+        }
+        .distinctUntilChanged()
+
+    override val irohRelayUrl: Flow<String?> = dataStore.data
+        .map { preferences ->
+            preferences[KEY_IROH_RELAY_URL]
+        }
+        .distinctUntilChanged()
 
     override suspend fun updateLastCloudBackupEvent(lastCloudBackupEvent: LastCloudBackupEvent) {
         dataStore.edit { preferences ->
@@ -287,6 +319,23 @@ class PreferencesManagerImpl @Inject constructor(
         }
     }
 
+    override suspend fun setRadixConnectTransport(transport: RadixConnectTransport) {
+        dataStore.edit { preferences ->
+            preferences[KEY_RADIX_CONNECT_TRANSPORT] = transport.toLiteral()
+        }
+    }
+
+    override suspend fun setIrohRelayUrl(url: String?) {
+        dataStore.edit { preferences ->
+            val trimmedUrl = url?.trim()
+            if (trimmedUrl.isNullOrEmpty()) {
+                preferences.remove(KEY_IROH_RELAY_URL)
+            } else {
+                preferences[KEY_IROH_RELAY_URL] = trimmedUrl
+            }
+        }
+    }
+
     override suspend fun clearShowRelinkConnectors() {
         dataStore.edit { preferences ->
             preferences[KEY_SHOW_RELINK_CONNECTORS_AFTER_UPDATE] = false
@@ -318,5 +367,7 @@ class PreferencesManagerImpl @Inject constructor(
         val KEY_SHOW_RELINK_CONNECTORS_AFTER_PROFILE_RESTORE = booleanPreferencesKey("show_relink_connectors_after_profile_restore")
         val KEY_EULA_ACCEPTED = booleanPreferencesKey("eula_accepted")
         val KEY_THEME_SELECTION = stringPreferencesKey("theme_selection")
+        val KEY_RADIX_CONNECT_TRANSPORT = stringPreferencesKey("radix_connect_transport")
+        val KEY_IROH_RELAY_URL = stringPreferencesKey("iroh_relay_url")
     }
 }

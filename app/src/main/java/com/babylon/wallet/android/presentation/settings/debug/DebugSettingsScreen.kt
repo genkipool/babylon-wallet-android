@@ -10,6 +10,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -17,6 +20,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.babylon.wallet.android.R
 import com.babylon.wallet.android.designsystem.theme.RadixTheme
 import com.babylon.wallet.android.presentation.settings.SettingsItem
+import com.babylon.wallet.android.presentation.settings.debug.radixconnect.RadixConnectTransportSheet
+import com.babylon.wallet.android.presentation.settings.debug.radixconnect.titleRes
 import com.babylon.wallet.android.presentation.ui.composables.DefaultSettingsItem
 import com.babylon.wallet.android.presentation.ui.composables.RadixCenteredTopAppBar
 import com.babylon.wallet.android.presentation.ui.composables.SwitchSettingsItem
@@ -30,6 +35,16 @@ fun DebugSettingsScreen(
     onItemClick: (SettingsItem.DebugSettingsItem) -> Unit
 ) {
     val linkConnectionStatusIndicatorState by viewModel.linkConnectionStatusIndicatorState.collectAsStateWithLifecycle()
+    val radixConnectState by viewModel.radixConnectState.collectAsStateWithLifecycle()
+    var isTransportSelectionVisible by remember { mutableStateOf(false) }
+
+    if (isTransportSelectionVisible) {
+        RadixConnectTransportSheet(
+            selection = radixConnectState.transport,
+            onSelected = viewModel::onRadixConnectTransportSelected,
+            onDismiss = { isTransportSelectionVisible = false }
+        )
+    }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -60,6 +75,27 @@ fun DebugSettingsScreen(
                                     iconResource = debugSettingsItem.getIcon(),
                                     checked = linkConnectionStatusIndicatorState.isEnabled,
                                     onCheckedChange = viewModel::onLinkConnectionStatusIndicatorToggled
+                                )
+                                HorizontalDivider(color = RadixTheme.colors.divider)
+                            }
+
+                            SettingsItem.DebugSettingsItem.RadixConnectTransportSelection -> {
+                                DefaultSettingsItem(
+                                    title = stringResource(id = debugSettingsItem.titleRes()),
+                                    subtitle = stringResource(id = radixConnectState.transport.titleRes()),
+                                    leadingIconRes = debugSettingsItem.getIcon(),
+                                    onClick = { isTransportSelectionVisible = true }
+                                )
+                                HorizontalDivider(color = RadixTheme.colors.divider)
+                            }
+
+                            SettingsItem.DebugSettingsItem.IrohRelayServer -> {
+                                DefaultSettingsItem(
+                                    title = stringResource(id = debugSettingsItem.titleRes()),
+                                    subtitle = radixConnectState.irohRelayUrl
+                                        ?: stringResource(id = R.string.settings_debugSettings_irohRelayServer_default),
+                                    leadingIconRes = debugSettingsItem.getIcon(),
+                                    onClick = { onItemClick(debugSettingsItem) }
                                 )
                                 HorizontalDivider(color = RadixTheme.colors.divider)
                             }

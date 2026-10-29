@@ -9,8 +9,11 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.android.scopes.ViewModelScoped
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import rdx.works.peerdroid.data.CompositePeerdroidLink
 import rdx.works.peerdroid.data.PeerdroidLink
 import rdx.works.peerdroid.data.PeerdroidLinkImpl
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
+import rdx.works.peerdroid.data.iroh.IrohPeerdroidLink
 
 @Module
 @InstallIn(ViewModelComponent::class)
@@ -18,7 +21,8 @@ object PeerdroidLinkModule {
 
     @Provides
     @ViewModelScoped
-    internal fun providePeerdroidLink(
+    @WebRtcTransport
+    internal fun provideWebRtcPeerdroidLink(
         @ApplicationContext applicationContext: Context,
         @ApplicationScope applicationScope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher
@@ -26,5 +30,35 @@ object PeerdroidLinkModule {
         applicationContext = applicationContext,
         applicationScope = applicationScope,
         ioDispatcher = ioDispatcher
+    )
+
+    @Provides
+    @ViewModelScoped
+    @IrohTransport
+    internal fun provideIrohPeerdroidLink(
+        irohTransportComponents: IrohTransportComponents,
+        settings: RadixConnectTransportSettings,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher
+    ): PeerdroidLink = IrohPeerdroidLink(
+        sessionFactory = irohTransportComponents.sessionFactory,
+        irohConnector = irohTransportComponents.connector,
+        settings = settings,
+        ioDispatcher = ioDispatcher
+    )
+
+    /**
+     * The link the app uses: WebRTC and/or iroh, following [RadixConnectTransportSettings]. Each transport is only
+     * created when the selected mode needs it.
+     */
+    @Provides
+    @ViewModelScoped
+    internal fun providePeerdroidLink(
+        @WebRtcTransport webRtcLink: dagger.Lazy<PeerdroidLink>,
+        @IrohTransport irohLink: dagger.Lazy<PeerdroidLink>,
+        settings: RadixConnectTransportSettings
+    ): PeerdroidLink = CompositePeerdroidLink(
+        webRtcLink = lazy { webRtcLink.get() },
+        irohLink = lazy { irohLink.get() },
+        settings = settings
     )
 }
