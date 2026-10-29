@@ -1,35 +1,33 @@
 package rdx.works.peerdroid.messagechunking
 
 import com.radixdlt.sargon.extensions.hex
+import io.ktor.util.encodeBase64
 import org.junit.Assert
-import org.junit.Ignore
 import org.junit.Test
 import rdx.works.core.hash
 import rdx.works.peerdroid.data.PackageDto
 import kotlin.random.Random
 
-@Ignore("refactored the MessageChunkingManager")
 class MessageChunkingTest {
 
     @Test
-    fun givenOneMbMessageArray_WhenItsSplitAndAssembled_VerifyAssembleSuccessWithCorrectMessageId() {
+    fun givenOneMbMessageArray_WhenItsSplitAndAssembled_VerifyAssembleSuccessWithTheHashOfTheMetadata() {
         // given
         val oneMb = 1024 * 1024
         val oneMbByteArray = Random.nextBytes(oneMb)
-        val hashOfMessage = "abc".toByteArray().hash().hex
 
         // when
         val chunks = splitMessage(oneMbByteArray)
-        val messageId = chunks.filterIsInstance<PackageDto.MetaData>().first().messageId
+        val metaData = chunks.filterIsInstance<PackageDto.MetaData>().first()
         val assembledMessage = assembleChunks(
-            messageId,
+            metaData.messageId,
             chunks.filterIsInstance<PackageDto.Chunk>()
         )
-        val result = verifyAssembledMessage(assembledMessage, hashOfMessage)
+        val result = verifyAssembledMessage(assembledMessage, metaData.hashOfMessage)
 
         // then
-        assert(result.isSuccess)
-        Assert.assertEquals(messageId, result.getOrNull())
+        Assert.assertTrue(result.isSuccess)
+        Assert.assertEquals(oneMbByteArray.hash().hex, metaData.hashOfMessage)
     }
 
     @Test
@@ -40,36 +38,50 @@ class MessageChunkingTest {
 
         // when
         val chunks = splitMessage(oneMbByteArray)
+        val messageId = chunks.filterIsInstance<PackageDto.MetaData>().first().messageId
 
-        val assembledMessage = assembleChunks("messageId", chunks.filterIsInstance<PackageDto.Chunk>())
+        val assembledMessage = assembleChunks(messageId, chunks.filterIsInstance<PackageDto.Chunk>())
 
         // then
         val areEqual = oneMbByteArray.contentEquals(assembledMessage)
         Assert.assertTrue(areEqual)
     }
 
-    /*@Test
+    @Test
     fun givenOneMbMessageArray_WhenItsSplitAndHashIsTampered_VerifyErrorOnAssemble() {
         // given
         val oneMb = 1024 * 1024
-
         val oneMbByteArray = Random.nextBytes(oneMb)
 
         // when
         val chunks = splitMessage(oneMbByteArray).toMutableList()
         val metaData = chunks.filterIsInstance<PackageDto.MetaData>().first()
-        chunks[0] = PackageDto.MetaData(
-            messageId = metaData.messageId,
-            chunkCount = metaData.chunkCount,
-            hashOfMessage = "abc".toByteArray().sha256Hash().toHexString(),
-            messageByteCount = metaData.messageByteCount
-        )
+        val tamperedMetaData = metaData.copy(hashOfMessage = "abc".toByteArray().hash().hex)
+        chunks[chunks.indexOf(metaData)] = tamperedMetaData
 
-        val assembledMessage = assembleChunks(metaData.messageId, chunks)
-        val result = verifyAssembledMessage(assembledMessage, chunks)
+        val assembledMessage = assembleChunks(metaData.messageId, chunks.filterIsInstance<PackageDto.Chunk>())
+        val result = verifyAssembledMessage(assembledMessage, tamperedMetaData.hashOfMessage)
 
         // then
-        assert(result is Result.Error)
-        Assert.assertEquals(metaData.messageId, (result as Result.Error).data)
-    }*/
+        Assert.assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun givenOneMbMessageArray_WhenAChunkIsTampered_VerifyErrorOnAssemble() {
+        // given
+        val oneMb = 1024 * 1024
+        val oneMbByteArray = Random.nextBytes(oneMb)
+
+        // when
+        val chunks = splitMessage(oneMbByteArray).toMutableList()
+        val metaData = chunks.filterIsInstance<PackageDto.MetaData>().first()
+        val firstChunk = chunks.filterIsInstance<PackageDto.Chunk>().first()
+        chunks[chunks.indexOf(firstChunk)] = firstChunk.copy(chunkData = "tampered".toByteArray().encodeBase64())
+
+        val assembledMessage = assembleChunks(metaData.messageId, chunks.filterIsInstance<PackageDto.Chunk>())
+        val result = verifyAssembledMessage(assembledMessage, metaData.hashOfMessage)
+
+        // then
+        Assert.assertTrue(result.isFailure)
+    }
 }

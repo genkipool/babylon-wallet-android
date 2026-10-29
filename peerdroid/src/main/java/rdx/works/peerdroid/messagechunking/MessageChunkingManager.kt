@@ -24,9 +24,7 @@ fun verifyAssembledMessage(
     return try {
         if (!expectedHashOfMessage.contentEquals(assembledMessage.hash().hex)) {
             Timber.d("📯 🧱 failed to verify hash of assembled message: hash mismatch")
-            Result.failure<Throwable>(
-                Throwable(ERROR_MESSAGE_HASHES_MISMATCH)
-            )
+            return Result.failure(Throwable(ERROR_MESSAGE_HASHES_MISMATCH))
         }
 
         Timber.d("📯 🧱 hash of assembled message verified successfully")
