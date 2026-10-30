@@ -4,25 +4,38 @@ import com.radixdlt.sargon.P2pLink
 import com.radixdlt.sargon.PublicKey
 import com.radixdlt.sargon.Signature
 import com.radixdlt.sargon.annotation.UsesSampleValues
+import com.radixdlt.sargon.extensions.hex
 import com.radixdlt.sargon.samples.sample
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.peerdroid.data.fakes.FakePeerdroidLink
 import rdx.works.peerdroid.data.fakes.FakeTransportSettings
+import rdx.works.peerdroid.data.fakes.RecordingTree
 import rdx.works.peerdroid.data.fakes.transportProfile
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import java.util.concurrent.TimeoutException
+import kotlin.time.Duration.Companion.seconds
 
-@OptIn(UsesSampleValues::class)
+@OptIn(UsesSampleValues::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class CompositePeerdroidLinkTest {
+
+    @get:Rule
+    val logs = RecordingTree()
 
     private val p2pLink = P2pLink.sample()
     private val connectionId = ConnectionIdHolder(p2pLink).id
@@ -44,7 +57,7 @@ class CompositePeerdroidLinkTest {
         }
     }
 
-    private fun composite(
+    private fun TestScope.composite(
         transport: RadixConnectTransport,
         webRtcLink: Lazy<PeerdroidLink>,
         irohLink: Lazy<PeerdroidLink>,
@@ -54,9 +67,23 @@ class CompositePeerdroidLinkTest {
         settings.irohCapableState.value = irohCapable
         return CompositePeerdroidLink(
             links = mapOf(PeerdroidTransport.WEBRTC to webRtcLink, PeerdroidTransport.IROH to irohLink),
-            settings = settings
+            settings = settings,
+            monotonicMillis = { testScheduler.currentTime }
         )
     }
+
+    // A transport that connects after [after] and reports it like WebRTC does: the call is not cancellable (the
+    // connector extension may already have the link client message), and its result is kept for the assertions.
+    private class NonCancellableTransport(after: kotlin.time.Duration, connectionId: String) {
+        var completion: Result<Unit>? = null
+        val link = FakePeerdroidLink { listener ->
+            delay(after)
+            withContext(NonCancellable) { listener.completeLinking(connectionId).also { completion = it } }
+        }
+    }
+
+    private val linkingLines: List<String>
+        get() = logs.lines.filter { it.tag == RadixConnectLog.LINKING_TAG }.map { it.message }
 
     @Test
     fun `in WebRTC mode only the WebRTC link is created and used`() = runTest {
@@ -249,5 +276,163 @@ class CompositePeerdroidLinkTest {
 
         assertEquals(error, result.exceptionOrNull())
         assertTrue(webRtc.wasCancelledOrNeverStarted)
+    }
+
+    // ---- iroh is preferred: the grace period given to it when WebRTC connects first
+
+    @Test
+    fun `iroh connecting first wins at once`() = runTest {
+        val webRtc = FakePeerdroidLink { awaitCancellation() }
+        val iroh = FakePeerdroidLink { listener ->
+            delay(1.seconds)
+            listener.completeLinking(connectionId)
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(1_000, testScheduler.currentTime)
+        assertEquals(1, completeLinkingCount)
+        assertEquals(listOf(connectionId), iroh.sentMessages)
+        assertTrue(webRtc.wasCancelledOrNeverStarted)
+        assertTrue(linkingLines.any { it.endsWith("linking won by iroh after 1000 ms: it connected first") })
+    }
+
+    @Test
+    fun `WebRTC connecting first waits for iroh, which wins when it connects within the grace period`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { listener ->
+            delay(3.seconds)
+            listener.completeLinking(connectionId)
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(3_000, testScheduler.currentTime)
+        assertEquals(1, completeLinkingCount)
+        assertEquals(listOf(connectionId), iroh.sentMessages)
+        assertTrue(webRtc.link.sentMessages.isEmpty())
+        // WebRTC is told to close without completing the linking.
+        assertTrue(webRtc.completion?.exceptionOrNull() is LinkingSupersededException)
+        assertEquals(setOf(connectionId), settings.irohCapableState.value)
+        assertTrue(linkingLines.any { it.endsWith("webrtc connected first, waiting up to 5000 ms for [iroh]") })
+        assertTrue(
+            linkingLines.any {
+                it.endsWith("linking won by iroh after 3000 ms: it connected 2000 ms into the 5000 ms grace period given to it by webrtc")
+            }
+        )
+    }
+
+    @Test
+    fun `WebRTC connecting first wins once the grace period is over when iroh does not connect`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { awaitCancellation() }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(1_000 + CompositePeerdroidLink.PREFERRED_TRANSPORT_GRACE.inWholeMilliseconds, testScheduler.currentTime)
+        assertEquals(1, completeLinkingCount)
+        assertEquals(listOf(connectionId), webRtc.link.sentMessages)
+        assertTrue(iroh.wasCancelled)
+        assertTrue(settings.irohCapableState.value.isEmpty())
+        assertTrue(linkingLines.any { it.endsWith("linking won by webrtc after 6000 ms: [iroh] did not connect within the 5000 ms grace period") })
+    }
+
+    @Test
+    fun `WebRTC wins at once when the iroh attempt fails during the grace period`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink {
+            delay(2.5.seconds)
+            Result.failure(TimeoutException("could not reach the connector extension over iroh"))
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(2_500, testScheduler.currentTime)
+        assertEquals(1, completeLinkingCount)
+        assertEquals(listOf(connectionId), webRtc.link.sentMessages)
+        assertTrue(linkingLines.any { it.endsWith("linking won by webrtc after 2500 ms: the [iroh] attempt ended 1500 ms into the 5000 ms grace period") })
+    }
+
+    @Test
+    fun `WebRTC does not wait when the iroh attempt failed already`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink {
+            delay(0.5.seconds)
+            Result.failure(IllegalStateException("the native library is not available"))
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(1_000, testScheduler.currentTime)
+        assertEquals(listOf(connectionId), webRtc.link.sentMessages)
+        assertTrue(linkingLines.none { "waiting up to" in it })
+    }
+
+    @Test
+    fun `the linking is completed exactly once when iroh connects as the grace period ends`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { listener ->
+            delay(1.seconds + CompositePeerdroidLink.PREFERRED_TRANSPORT_GRACE)
+            withContext(NonCancellable) { listener.completeLinking(connectionId) }
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, completeLinkingCount)
+        assertEquals(1, webRtc.link.sentMessages.size + iroh.sentMessages.size)
+    }
+
+    @Test
+    fun `nothing completes the linking when the caller gives up during the grace period`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { awaitCancellation() }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val linking = async { sut.addConnection(p2pLink, transportProfile, sut.sendingListener()) }
+        advanceTimeBy(2.seconds)
+        linking.cancel()
+        runCurrent()
+
+        assertEquals(0, completeLinkingCount)
+        assertTrue(webRtc.completion?.exceptionOrNull() is LinkingSupersededException)
+        assertTrue(webRtc.link.sentMessages.isEmpty())
+    }
+
+    @Test
+    fun `in WebRTC mode WebRTC completes the linking without waiting`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val sut = composite(RadixConnectTransport.WEBRTC, lazyOf(webRtc.link), lazy { error("iroh is not used") })
+
+        val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        assertTrue(result.isSuccess)
+        assertEquals(1_000, testScheduler.currentTime)
+        assertEquals(listOf(connectionId), webRtc.link.sentMessages)
+    }
+
+    @Test
+    fun `the linking logs never hold the password nor the full connection id`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { Result.failure(TimeoutException("could not reach the connector extension over iroh")) }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+        val password = p2pLink.connectionPassword.value.hex
+        assertTrue(logs.lines.isNotEmpty())
+        assertNull(logs.lines.firstOrNull { password in it.message || connectionId in it.message })
+        assertTrue(linkingLines.all { "link=${connectionId.take(8)}" in it })
     }
 }

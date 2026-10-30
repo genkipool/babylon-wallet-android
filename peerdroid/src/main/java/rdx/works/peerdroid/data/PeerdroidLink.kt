@@ -40,7 +40,6 @@ import rdx.works.peerdroid.data.websocket.model.SignalingServerMessage
 import rdx.works.peerdroid.di.ApplicationScope
 import rdx.works.peerdroid.di.IoDispatcher
 import rdx.works.peerdroid.domain.ConnectionIdHolder
-import rdx.works.peerdroid.domain.shortId
 import timber.log.Timber
 import kotlin.time.Duration.Companion.seconds
 
@@ -124,7 +123,7 @@ internal class PeerdroidLinkImpl(
         // get connection id from encryption key
         val connectionId = ConnectionIdHolder(p2pLink)
         linkingConnectionId = connectionId
-        Timber.tag("LinkingCE").d("\uD83D\uDDFC️ start process to add a new link connector with connectionId: $connectionId")
+        Timber.tag("LinkingCE").d("🗼 ${connectionId.logId} start linking over webrtc")
 
         webRtcManager = WebRtcManager(applicationContext, p2pTransportProfile)
 
@@ -225,7 +224,7 @@ internal class PeerdroidLinkImpl(
                 }
             }
             .catch { exception ->
-                Timber.tag("LinkingCE").e("🗼️ ⬇️ an exception occurred: ${exception.localizedMessage}")
+                Timber.tag("LinkingCE").e("🗼️ ⬇️ an exception occurred: ${exception.describe()}")
                 terminateWithError("signaling error: ${exception.describe()}")
             }
             .flowOn(ioDispatcher)
@@ -277,8 +276,15 @@ internal class PeerdroidLinkImpl(
                                 terminateWithSuccess()
                             }
                             .onFailure { throwable ->
-                                Timber.tag("LinkingCE").e("🗼️ failed to complete linking: ${throwable.message}❗")
-                                terminateWithError("could not complete the linking: ${throwable.describe()}")
+                                if (throwable is LinkingSupersededException) {
+                                    // Not a failure of WebRTC: another transport completed the linking.
+                                    Timber.tag("LinkingCE").d("🗼 ${linkingConnectionId?.logId} closing webrtc: ${throwable.message}")
+                                    terminateConnection()
+                                    peerConnectionDeferred.complete(Result.failure(throwable))
+                                    addConnectionDeferred.complete(Result.failure(throwable))
+                                } else {
+                                    terminateWithError("could not complete the linking: ${throwable.describe()}")
+                                }
                             }
                     }
                     is PeerConnectionEvent.Disconnected -> {
@@ -292,7 +298,7 @@ internal class PeerdroidLinkImpl(
                 }
             }
             .catch { exception ->
-                Timber.tag("LinkingCE").e("🗼 ⚡ an exception occurred: ${exception.localizedMessage}")
+                Timber.tag("LinkingCE").e("🗼 ⚡ an exception occurred: ${exception.describe()}")
                 terminateWithError("peer connection error: ${exception.describe()}")
             }
             .completeWhenDisconnected()
@@ -323,7 +329,7 @@ internal class PeerdroidLinkImpl(
                 }
             }
             .onFailure { throwable ->
-                Timber.tag("LinkingCE").e("🗼️ failed to create answer: ${throwable.message}❗")
+                Timber.tag("LinkingCE").e("🗼️ failed to create answer: ${throwable.describe()}❗")
                 terminateWithError("could not create the answer: ${throwable.describe()}")
             }
     }
@@ -355,13 +361,11 @@ internal class PeerdroidLinkImpl(
 
     // Logged once per failed linking, with the short connection id and the reason.
     private suspend fun terminateWithError(reason: String) {
-        Timber.tag("LinkingCE").w("🗼 ${linkingConnectionId?.shortId} WebRTC linking failed: $reason")
+        Timber.tag("LinkingCE").w("🗼 ${linkingConnectionId?.logId} webrtc linking failed: ${reason.redactIpAddresses()}")
         terminateConnection()
         peerConnectionDeferred.complete(Result.failure(IllegalStateException("peer connection couldn't initialize")))
         addConnectionDeferred.complete(Result.failure(IllegalStateException("data channel couldn't initialize")))
     }
-
-    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
 
     private suspend fun terminateWithSuccess() {
         terminateConnection()
