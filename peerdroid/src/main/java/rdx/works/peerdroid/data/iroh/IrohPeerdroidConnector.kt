@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -26,6 +27,8 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -163,6 +166,12 @@ internal class IrohPeerdroidConnector(
 
     override val dataChannelMessagesFromRemoteClients: SharedFlow<DataChannelWrapperEvent> = messages.asSharedFlow()
 
+    // Why the running sessions should check their connection, besides network changes (e.g. the app foreground).
+    private val connectionCheckRequests = MutableSharedFlow<String>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+
     // Messages taken by other sessions (linking), handed over in order by a single coroutine.
     private val receivedElsewhere = Channel<DataChannelWrapperEvent>(Channel.UNLIMITED)
 
@@ -213,6 +222,7 @@ internal class IrohPeerdroidConnector(
             val link = links[connectionId]
             lastErrors.remove(connectionId)
             logThrottle.forget(connectionId.id)
+            logThrottle.forget(connectionId.id + NETWORK_LOG_KEY_SUFFIX)
             if (link == null) {
                 status.update { statuses -> statuses - connectionId.id }
             } else {
@@ -288,6 +298,16 @@ internal class IrohPeerdroidConnector(
     }
 
     override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = events.recent(connectionId)
+
+    // The connection of a frozen process may be dead without the session knowing it until the QUIC idle timeout:
+    // like a network change, it makes every session check its connection at once and redial if it is dead.
+    override fun onAppForeground() {
+        if (sessions.isEmpty()) {
+            RadixConnectLog.d("🧊 app foreground: no iroh session to check")
+            return
+        }
+        connectionCheckRequests.tryEmit(REASON_APP_FOREGROUND)
+    }
 
     override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
         // The size only: never the contents.
@@ -563,11 +583,17 @@ internal class IrohPeerdroidConnector(
 
     private suspend fun watchNetworkAndRelay() = coroutineScope {
         launch {
-            networkChangeMonitor.changes().collectLatest {
-                // Network changes arrive in bursts (available, link properties...): report each burst once.
-                delay(NETWORK_CHANGE_DEBOUNCE)
-                notifyNetworkChanged()
-            }
+            val reasons = ConcurrentHashMap.newKeySet<String>()
+            merge(networkChangeMonitor.changes().map { REASON_NETWORK_CHANGE }, connectionCheckRequests)
+                .onEach { reason -> reasons += reason }
+                .collectLatest {
+                    // Network changes arrive in bursts (available, link properties...), often together with the app
+                    // coming to the foreground: each session checks its connection once per burst.
+                    delay(NETWORK_CHANGE_DEBOUNCE)
+                    val batch = reasons.toSortedSet().also { reasons.removeAll(it) }
+                    // Not cut short by the next burst: that one waits for this check to end.
+                    withContext(NonCancellable) { notifyNetworkChanged(batch) }
+                }
         }
         launch {
             settings.irohRelayUrl
@@ -577,26 +603,29 @@ internal class IrohPeerdroidConnector(
         }
     }
 
-    private suspend fun notifyNetworkChanged() {
+    // Tells every running session to check its connection (the library probes it and redials at once if it is dead).
+    private suspend fun notifyNetworkChanged(reasons: Set<String>) {
         val currentSessions = sessions.values.toList()
         if (currentSessions.isEmpty()) return
 
-        val failures = coroutineScope {
-            currentSessions.map { session ->
-                async {
-                    runCatchingCancellable { session.handle.networkChanged() }
-                        .exceptionOrNull()
-                        ?.let { error -> "${session.connectionId.logId}: ${error.describe()}" }
+        val why = reasons.joinToString()
+        coroutineScope {
+            currentSessions.forEach { session ->
+                launch {
+                    val connectionId = session.connectionId
+                    // Collapsed when repeated: a flapping network changes often.
+                    val line = "🧊 ${connectionId.logId} checking the iroh connection: $why"
+                    logThrottle.log(connectionId.id + NETWORK_LOG_KEY_SUFFIX, line) { RadixConnectLog.i(it) }
+                    events.record(connectionId, SOURCE, "connection check ($why)")
+                    val startedAt = System.currentTimeMillis()
+                    runCatchingCancellable { session.handle.networkChanged() }.onFailure { error ->
+                        RadixConnectLog.w(
+                            "🧊 ${connectionId.logId} the iroh connection check ($why) failed after " +
+                                "${System.currentTimeMillis() - startedAt} ms: ${error.describe()}"
+                        )
+                    }
                 }
-            }.awaitAll().filterNotNull()
-        }
-        currentSessions.forEach { session -> events.record(session.connectionId, SOURCE, "network change forwarded") }
-        // Collapsed when repeated: a flapping network changes often.
-        val line = "🧊 network changed: forwarded to ${currentSessions.size} iroh session(s)"
-        if (failures.isEmpty()) {
-            logThrottle.log(NETWORK_LOG_KEY, line) { RadixConnectLog.i(it) }
-        } else {
-            RadixConnectLog.w("$line, failed for ${failures.joinToString()}")
+            }
         }
     }
 
@@ -628,6 +657,8 @@ internal class IrohPeerdroidConnector(
         private val NETWORK_CHANGE_DEBOUNCE = 500.milliseconds
         private val STATUS_POLL_INTERVAL = 1.seconds
         private const val SOURCE = "iroh"
-        private const val NETWORK_LOG_KEY = "network"
+        private const val NETWORK_LOG_KEY_SUFFIX = "/network"
+        private const val REASON_NETWORK_CHANGE = "network change"
+        private const val REASON_APP_FOREGROUND = "app foreground"
     }
 }

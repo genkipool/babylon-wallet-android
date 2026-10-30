@@ -208,6 +208,12 @@ class IncomingRequestsDelegate @Inject constructor(
     private fun reconnectOnAppForeground() {
         observeAppLifecycleJob?.cancel()
         observeAppLifecycleJob = appLifecycleObserver.lifecycleEvents.onEach { event ->
+            if (event == Lifecycle.Event.ON_START) {
+                // Whatever the reported state: an iroh connection may have died while the app was frozen, unnoticed
+                // until its idle timeout (30 s). WebRTC is unaffected.
+                Timber.tag(LOG_TAG).i("🤖 app in the foreground: checking the iroh connections")
+                peerdroidClient.onAppForeground()
+            }
             val isConnected = peerdroidClient.hasAtLeastOneConnection.firstOrNull() ?: false
 
             when (event) {

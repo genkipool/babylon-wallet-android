@@ -697,6 +697,17 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `the app foreground is passed on to every transport`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.onAppForeground()
+
+        assertEquals(1, iroh.appForegroundCount)
+        assertEquals(1, webRtc.appForegroundCount)
+    }
+
+    @Test
     fun `the diagnostics hold the recent events of the link and of its transports, oldest first`() = runTest {
         val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         sut.connectToConnectorExtension(transportProfile, passwordA)

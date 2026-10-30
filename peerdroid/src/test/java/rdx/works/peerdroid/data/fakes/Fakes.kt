@@ -143,6 +143,12 @@ class FakePeerdroidConnector : PeerdroidConnector {
 
     var recentEventsOf: (ConnectionIdHolder) -> List<LinkEvent> = { emptyList() }
 
+    var appForegroundCount = 0
+
+    override fun onAppForeground() {
+        appForegroundCount++
+    }
+
     override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = recentEventsOf(connectionId)
 }
 

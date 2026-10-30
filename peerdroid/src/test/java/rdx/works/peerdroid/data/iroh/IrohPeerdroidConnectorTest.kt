@@ -575,7 +575,7 @@ class IrohPeerdroidConnectorTest {
     }
 
     @Test
-    fun `forwarded network changes are logged once per burst`() = runTest {
+    fun `forwarded network changes are logged once per burst and link`() = runTest {
         val sut = connector()
         sut.connectToConnectorExtension(transportProfile, passwordA)
         sut.connectToConnectorExtension(transportProfile, passwordB)
@@ -584,8 +584,52 @@ class IrohPeerdroidConnectorTest {
         repeat(3) { networkMonitor.changes.emit(Unit) }
         advanceTimeBy(1_000)
 
-        assertEquals(1, logs.linesWith("network changed: forwarded to 2 iroh session(s)").size)
-        assertEquals("network change forwarded", sut.recentEvents(idB).last().description)
+        assertEquals(1, logs.linesWith("link=${idA.id.take(8)} checking the iroh connection: network change").size)
+        assertEquals(1, logs.linesWith("link=${idB.id.take(8)} checking the iroh connection: network change").size)
+        assertEquals("connection check (network change)", sut.recentEvents(idB).last().description)
+    }
+
+    @Test
+    fun `coming back to the foreground makes every session check its connection, even a connected one`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        factory.sessions.first().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        assertEquals(PeerConnectionStatus.OPEN, sut.peerConnectionStatus.first()[idA.id])
+
+        sut.onAppForeground()
+        advanceTimeBy(1_000)
+
+        assertEquals(listOf(1, 1), factory.sessions.map { it.networkChangedCount })
+        assertEquals(1, logs.linesWith("link=${idA.id.take(8)} checking the iroh connection: app foreground").size)
+        assertEquals("connection check (app foreground)", sut.recentEvents(idA).last().description)
+    }
+
+    @Test
+    fun `a network change and the foreground together check each session once`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+
+        networkMonitor.changes.emit(Unit)
+        sut.onAppForeground()
+        advanceTimeBy(1_000)
+
+        assertEquals(1, factory.sessions.single().networkChangedCount)
+        assertEquals(1, logs.linesWith("checking the iroh connection: app foreground, network change").size)
+    }
+
+    @Test
+    fun `the foreground does nothing without a running session`() = runTest {
+        val sut = connector()
+
+        sut.onAppForeground()
+        advanceTimeBy(1_000)
+
+        assertTrue(factory.sessions.isEmpty())
+        assertTrue(logs.linesWith("checking the iroh connection").isEmpty())
     }
 
     @Test

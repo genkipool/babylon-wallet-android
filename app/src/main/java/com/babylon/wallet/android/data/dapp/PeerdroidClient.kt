@@ -64,6 +64,12 @@ interface PeerdroidClient {
     suspend fun deleteLink(connectionPassword: RadixConnectPassword)
 
     fun terminate()
+
+    /**
+     * The app came back to the foreground: the connections that can be checked quickly (iroh) are checked at once,
+     * since they may have died while the app was frozen in the background.
+     */
+    fun onAppForeground()
 }
 
 @Suppress("TooManyFunctions")
@@ -145,6 +151,10 @@ class PeerdroidClientImpl @Inject constructor(
 
     override fun terminate() {
         peerdroidConnector.terminateConnectionToConnectorExtension()
+    }
+
+    override fun onAppForeground() {
+        peerdroidConnector.onAppForeground()
     }
 
     private suspend fun parseIncomingMessage(

@@ -192,6 +192,11 @@ internal class CompositePeerdroidConnector(
         }
     }
 
+    override fun onAppForeground() {
+        RadixConnectLog.i("🔀 app foreground: asking the transports to check their connections (${requestedLinks.size} links)")
+        connectors.values.forEach { connector -> connector.onAppForeground() }
+    }
+
     override suspend fun linkDiagnostics(): List<LinkDiagnostics> {
         val policy = currentPolicy()
         val statuses = peerConnectionStatus.first()

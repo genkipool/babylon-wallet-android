@@ -87,6 +87,12 @@ interface PeerdroidConnector {
      * The last few things that happened to the link [connectionId] on this transport (no secrets), oldest first.
      */
     fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = emptyList()
+
+    /**
+     * The app came back to the foreground. Its connections may have died while the process was frozen, unnoticed
+     * until a timeout: a transport that can check them quickly does so now. Returns at once.
+     */
+    fun onAppForeground() = Unit
 }
 
 internal class PeerdroidConnectorImpl(
