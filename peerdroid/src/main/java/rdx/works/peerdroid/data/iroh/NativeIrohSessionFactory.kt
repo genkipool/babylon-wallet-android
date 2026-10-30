@@ -17,6 +17,8 @@ import com.radixdlt.connect.iroh.irohValidateRelayUrl
 import com.radixdlt.sargon.RadixConnectPassword
 import com.radixdlt.sargon.extensions.bytes
 import rdx.works.peerdroid.BuildConfig
+import rdx.works.peerdroid.data.LogThrottle
+import rdx.works.peerdroid.data.redactIpAddresses
 import rdx.works.peerdroid.domain.IrohPath
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
@@ -32,9 +34,16 @@ internal class NativeIrohSessionFactory(
     @Volatile
     private var isLibraryInitialised = false
 
-    override fun publicRelayUrls(): List<String> = withNativeLibrary { irohPublicRelayUrls() }
+    // The library's logs are routed to Timber from the first call on, whichever it is.
+    override fun publicRelayUrls(): List<String> = withNativeLibrary {
+        initialiseLibrary()
+        irohPublicRelayUrls()
+    }
 
-    override fun validateRelayUrl(relayUrl: String): String? = withNativeLibrary { irohValidateRelayUrl(relayUrl) }
+    override fun validateRelayUrl(relayUrl: String): String? = withNativeLibrary {
+        initialiseLibrary()
+        irohValidateRelayUrl(relayUrl)
+    }
 
     override suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle {
         initialiseLibrary()
@@ -47,7 +56,7 @@ internal class NativeIrohSessionFactory(
             // The library copied and parsed the password (and wipes its own copy): do not leave ours around.
             passwordBytes.fill(0)
         }
-        return NativeIrohSessionHandle(session)
+        return NativeIrohSessionHandle(session = session, ackTimeoutMs = config.ackTimeoutMs.toLong())
     }
 
     // Once per process, before the first session.
@@ -83,8 +92,12 @@ internal class NativeIrohSessionFactory(
     }
 }
 
+/**
+ * @param ackTimeoutMs how long the library waits for the peer to confirm a message (its default), for the logs.
+ */
 private class NativeIrohSessionHandle(
-    private val session: IrohSession
+    private val session: IrohSession,
+    private val ackTimeoutMs: Long
 ) : IrohSessionHandle {
 
     override suspend fun nextEvent(): IrohEvent? = when (val event = session.nextEvent()) {
@@ -95,12 +108,13 @@ private class NativeIrohSessionHandle(
 
     override fun status(): IrohConnectionStatus = session.state().toIrohConnectionStatus()
 
+    // The library holds no secrets in there; its errors may carry IP addresses, which are removed.
     override fun diagnostics(): IrohSessionDiagnostics = session.diagnostics().let { diagnostics ->
         IrohSessionDiagnostics(
             relayUrl = diagnostics.relayUrl,
             usesPublicRelays = diagnostics.publicRelays,
             isRelayConnected = diagnostics.relayConnected,
-            relayError = diagnostics.relayError,
+            relayError = diagnostics.relayError?.redactIpAddresses(),
             path = when (diagnostics.path) {
                 IrohPathKind.DIRECT -> IrohPath.DIRECT
                 IrohPathKind.RELAY -> IrohPath.RELAY
@@ -108,9 +122,9 @@ private class NativeIrohSessionHandle(
             },
             rttMs = diagnostics.rttMs?.toLong(),
             failedAttempts = diagnostics.failedAttempts.toInt(),
-            lastError = diagnostics.lastError,
+            lastError = diagnostics.lastError?.redactIpAddresses(),
             connectedForMs = diagnostics.connectedForMs?.toLong(),
-            summary = diagnostics.summary
+            summary = diagnostics.summary.redactIpAddresses()
         )
     }
 
@@ -122,8 +136,10 @@ private class NativeIrohSessionHandle(
                 // Nothing was handed to the connection: safe to send over another transport.
                 is IrohException.NotConnected,
                 is IrohException.Closed -> MessageNotSentException("iroh did not send the message", exception)
-                // Timeout, Rejected, ConnectionLost: the peer may have received it. MessageTooLarge: nothing was sent,
-                // but the connector extension treats it as permanent (failedToPrepareMessage), so no fallback either.
+                // The peer may have received it.
+                is IrohException.Timeout -> MessageNotConfirmedException(limitMs = ackTimeoutMs, cause = exception)
+                // Rejected, ConnectionLost: the peer may have received it. MessageTooLarge: nothing was sent, but the
+                // connector extension treats it as permanent (failedToPrepareMessage), so no fallback either.
                 else -> exception
             }
         }
@@ -149,21 +165,32 @@ private class NativeIrohSessionHandle(
 }
 
 /**
- * Forwards the library's logs to Timber. The library never logs passwords, keys or message contents.
+ * Forwards the library's logs to Timber under [IROH_LIBRARY_LOG_TAG], at the same level: in particular the warnings,
+ * kept in every build (e.g. another holder of the link's key took the link over). The library never logs passwords,
+ * keys or message contents; IP addresses are removed here, and identical lines repeated by the same target are
+ * collapsed. Never throws into the library.
  */
-private object TimberIrohLogSink : IrohLogSink {
+internal object TimberIrohLogSink : IrohLogSink {
+
+    private val logThrottle = LogThrottle()
 
     override fun log(level: IrohLogLevel, target: String, message: String) {
-        val tree = Timber.tag(LOG_TAG)
-        val line = "$target: $message"
-        when (level) {
-            IrohLogLevel.ERROR -> tree.e(line)
-            IrohLogLevel.WARN -> tree.w(line)
-            IrohLogLevel.INFO -> tree.i(line)
-            IrohLogLevel.DEBUG -> tree.d(line)
-            IrohLogLevel.TRACE -> tree.v(line)
+        runCatching {
+            logThrottle.log(key = "${level.name}:$target", line = "$target: ${message.redactIpAddresses()}") { line ->
+                val tree = Timber.tag(IROH_LIBRARY_LOG_TAG)
+                when (level) {
+                    IrohLogLevel.ERROR -> tree.e(line)
+                    IrohLogLevel.WARN -> tree.w(line)
+                    IrohLogLevel.INFO -> tree.i(line)
+                    IrohLogLevel.DEBUG -> tree.d(line)
+                    IrohLogLevel.TRACE -> tree.v(line)
+                }
+            }
         }
     }
-
-    private const val LOG_TAG = "RadixConnectIroh"
 }
+
+/**
+ * The Timber tag of the iroh library's own logs.
+ */
+internal const val IROH_LIBRARY_LOG_TAG = "RadixConnectIroh"

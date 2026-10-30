@@ -80,7 +80,8 @@ class ParseLinkConnectionDetailsUseCase @Inject constructor(
         return runCatching {
             LinkConnectionQrData.fromJson(value)
         }.getOrElse { throwable ->
-            Timber.e("Failed to parse the p2p link connection QR content: $value Error: ${throwable.message}")
+            // Never the content: it holds the link's password.
+            Timber.e("Failed to parse the p2p link connection QR content (${value.length} chars): ${throwable.javaClass.simpleName}")
             throw RadixWalletException.LinkConnectionException.InvalidQR
         }
     }

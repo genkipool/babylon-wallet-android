@@ -32,17 +32,20 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import rdx.works.peerdroid.data.LinkEventLog
 import rdx.works.peerdroid.data.LogThrottle
 import rdx.works.peerdroid.data.PeerdroidConnector
+import rdx.works.peerdroid.data.RadixConnectLog
 import rdx.works.peerdroid.data.RadixConnectTransportSettings
+import rdx.works.peerdroid.data.describe
+import rdx.works.peerdroid.data.logId
 import rdx.works.peerdroid.data.runCatchingCancellable
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
-import rdx.works.peerdroid.domain.shortId
-import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
@@ -147,6 +150,8 @@ internal class IrohPeerdroidConnector(
 
     private val logThrottle = LogThrottle()
 
+    private val events = LinkEventLog()
+
     // No buffer: emitting returns once a collector has the message.
     private val messages = MutableSharedFlow<DataChannelWrapperEvent>()
 
@@ -181,16 +186,21 @@ internal class IrohPeerdroidConnector(
         val result = link.mutex.withLock {
             val session = link.session
             when {
-                session != null && session.generation >= requestGeneration -> Result.success(Unit)
+                session != null && session.generation >= requestGeneration -> {
+                    RadixConnectLog.d("🧊 ${connectionId.logId} iroh session already running: kept")
+                    Result.success(Unit)
+                }
+
                 link.pauseCount > 0 -> {
+                    RadixConnectLog.i("🧊 ${connectionId.logId} iroh session start deferred: the link is being linked")
                     link.resumeRequest = ResumeRequest(password = encryptionKey, generation = requestGeneration)
                     Result.success(Unit)
                 }
 
                 else -> {
                     // A session from before the last terminate is being dropped by it: replace it now.
-                    session?.let { stopSession(link, it) }
-                    startSession(link, connectionId, encryptionKey, requestGeneration)
+                    session?.let { stopSession(link, it, reason = "replaced by a new connection after a terminate") }
+                    startSession(link, connectionId, encryptionKey, requestGeneration, reason = "connect")
                 }
             }
         }
@@ -208,7 +218,9 @@ internal class IrohPeerdroidConnector(
             } else {
                 link.mutex.withLock {
                     link.resumeRequest = null
-                    link.session?.let { session -> stopSession(link, session) }
+                    link.session?.let { session ->
+                        stopSession(link, session, reason = "the link is deleted or no longer uses iroh")
+                    }
                     status.update { statuses -> statuses - connectionId.id }
                 }
             }
@@ -220,6 +232,7 @@ internal class IrohPeerdroidConnector(
         // Everything from before this call is dropped, link by link and concurrently; a link connected after it is
         // kept (it gets the new generation).
         val terminatedGeneration = generation.getAndIncrement()
+        RadixConnectLog.i("🧊 terminating every iroh session (${sessions.size} running)")
         applicationScope.launch(ioDispatcher) {
             coroutineScope {
                 links.forEach { (connectionId, link) ->
@@ -232,7 +245,7 @@ internal class IrohPeerdroidConnector(
 
     override suspend fun sendDataChannelMessageToRemoteClient(remoteConnectorId: String, message: String): Result<Unit> {
         val session = sessions[ConnectionIdHolder(remoteConnectorId)]
-            ?: return Result.failure(MessageNotSentException("no iroh session for ${ConnectionIdHolder(remoteConnectorId).shortId}"))
+            ?: return Result.failure(MessageNotSentException("no iroh session for ${ConnectionIdHolder(remoteConnectorId).logId}"))
         return send(session, message)
     }
 
@@ -274,9 +287,11 @@ internal class IrohPeerdroidConnector(
         )
     }
 
+    override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = events.recent(connectionId)
+
     override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
         // The size only: never the contents.
-        Timber.i("🧊 ${connectionId.shortId} handing over a message (${message.length} chars) received while linking")
+        RadixConnectLog.i("🧊 ${connectionId.logId} handing over a message (${message.length} chars) received while linking")
         receivedElsewhere.trySend(
             DataChannelWrapperEvent.MessageFromRemoteConnectionId(connectionIdHolder = connectionId, messageInJsonString = message)
         )
@@ -287,8 +302,13 @@ internal class IrohPeerdroidConnector(
     private suspend fun send(session: Session, message: String): Result<Unit> = runCatchingCancellable {
         withContext(ioDispatcher) { session.handle.send(message) }
     }.onFailure { error ->
-        val reason = error.describe()
+        val reason = when (error) {
+            is MessageNotConfirmedException -> "not confirmed within the ${error.limitMs} ms limit (maybe delivered)"
+            is MessageNotSentException -> "not sent (${error.cause?.javaClass?.simpleName ?: "no connection"})"
+            else -> "${error.describe()} (maybe delivered)"
+        }
         lastErrors[session.connectionId] = "send: $reason"
+        events.record(session.connectionId, SOURCE, "a message failed: $reason")
         // The size only: never the contents.
         logDiagnostics(session, "failed to send a message (${message.length} chars): $reason", isFailure = true)
     }
@@ -300,7 +320,7 @@ internal class IrohPeerdroidConnector(
             }
             link.session
                 ?.takeIf { session -> session.generation <= terminatedGeneration }
-                ?.let { session -> stopSession(link, session) }
+                ?.let { session -> stopSession(link, session, reason = "every connection terminated") }
             if (link.session == null) {
                 status.update { statuses -> statuses - connectionId.id }
             }
@@ -311,12 +331,16 @@ internal class IrohPeerdroidConnector(
         val link = link(connectionId)
         link.mutex.withLock {
             link.pauseCount++
+            if (link.pauseCount > 1) {
+                RadixConnectLog.w(
+                    "🧊 ${connectionId.logId} is being linked ${link.pauseCount} times at once: the sessions compete for its key"
+                )
+            }
             link.session?.let { session ->
-                Timber.d("🧊 ${connectionId.shortId} pausing the session")
                 if (session.generation >= generation.get()) {
                     link.resumeRequest = ResumeRequest(password = session.password, generation = session.generation)
                 }
-                stopSession(link, session)
+                stopSession(link, session, reason = "paused while the link is being linked (same endpoint key)")
                 setStatus(connectionId, PeerConnectionStatus.CLOSED)
             }
         }
@@ -333,27 +357,29 @@ internal class IrohPeerdroidConnector(
             link.resumeRequest = null
             // Not after a terminate that happened during the pause.
             if (request.generation >= generation.get() && link.session == null) {
-                Timber.d("🧊 ${connectionId.shortId} resuming the session")
-                startSession(link, connectionId, request.password, request.generation)
+                startSession(link, connectionId, request.password, request.generation, reason = "resumed after the linking")
             }
         }
         updateWatching()
     }
 
     // Requires the link's mutex.
+    @Suppress("LongParameterList")
     private suspend fun startSession(
         link: Link,
         connectionId: ConnectionIdHolder,
         password: RadixConnectPassword,
-        sessionGeneration: Long
+        sessionGeneration: Long,
+        reason: String
     ): Result<Unit> {
         val (relayUrl, handle) = runCatchingCancellable {
             val relayUrl = currentRelayUrl()
             relayUrl to sessionFactory.startWalletSession(password = password, relayUrl = relayUrl)
         }.getOrElse { error ->
             lastErrors[connectionId] = "start: ${error.describe()}"
-            logThrottle.log(connectionId.id, "🧊 ${connectionId.shortId} failed to start the session: ${error.describe()}") {
-                Timber.w(it)
+            events.record(connectionId, SOURCE, "session failed to start: ${error.describe()}")
+            logThrottle.log(connectionId.id, "🧊 ${connectionId.logId} iroh session failed to start ($reason): ${error.describe()}") {
+                RadixConnectLog.w(it)
             }
             return Result.failure(error)
         }
@@ -369,27 +395,35 @@ internal class IrohPeerdroidConnector(
         sessions[connectionId] = session
         setStatus(connectionId, PeerConnectionStatus.CLOSED)
         session.eventsJob = applicationScope.launch(ioDispatcher) { readEvents(link, session) }
-        Timber.d("🧊 ${connectionId.shortId} started the session")
+        val relay = relayUrl ?: "public relays"
+        RadixConnectLog.i("🧊 ${connectionId.logId} iroh session started ($reason): relay=$relay, sessions running=${sessions.size}")
+        events.record(connectionId, SOURCE, "session started ($reason)")
         return Result.success(Unit)
     }
 
     // Requires the link's mutex, held until the session is closed. Leaves the status of the connection to the caller.
-    private suspend fun stopSession(link: Link, session: Session) {
+    private suspend fun stopSession(link: Link, session: Session, reason: String) {
+        // The last snapshot of the session, taken before it is closed.
+        RadixConnectLog.i("🧊 ${session.connectionId.logId} iroh session stopping ($reason): ${session.summary()}")
+        events.record(session.connectionId, SOURCE, "session stopped ($reason)")
         link.session = null
         sessions.remove(session.connectionId, session)
         session.eventsJob?.cancel()
-        release(session.handle)
-        Timber.d("🧊 ${session.connectionId.shortId} stopped the session")
+        val startedAt = System.currentTimeMillis()
+        release(session)
+        RadixConnectLog.d("🧊 ${session.connectionId.logId} iroh session closed in ${System.currentTimeMillis() - startedAt} ms")
     }
 
-    private suspend fun release(handle: IrohSessionHandle) = withContext(NonCancellable) {
-        runCatchingCancellable { handle.shutdownAndClose() }
-            .onFailure { error -> Timber.w("🧊 failed to shut down a session: ${error.describe()}") }
+    private suspend fun release(session: Session) = withContext(NonCancellable) {
+        runCatchingCancellable { session.handle.shutdownAndClose() }
+            .onFailure { error ->
+                RadixConnectLog.w("🧊 ${session.connectionId.logId} failed to shut down the iroh session: ${error.describe()}")
+            }
     }
 
     private suspend fun readEvents(link: Link, session: Session) {
         runCatchingCancellable { runEventLoop(session) }.onFailure { error ->
-            Timber.w("🧊 ${session.connectionId.shortId} failed to read the events: ${error.describe()}")
+            RadixConnectLog.w("🧊 ${session.connectionId.logId} failed to read the iroh events: ${error.describe()}")
         }
         onSessionEnded(link, session)
     }
@@ -449,6 +483,11 @@ internal class IrohPeerdroidConnector(
     // The message is confirmed already: hand it over, waiting for a collector if the last one just went away. It
     // can only be lost if the last collector goes away in the instant between these two steps.
     private suspend fun deliver(session: Session, message: IrohEvent.Message) {
+        if (messages.subscriptionCount.value == 0) {
+            RadixConnectLog.i(
+                "🧊 ${session.connectionId.logId} holding a confirmed message (${message.message.length} chars) until the app listens"
+            )
+        }
         awaitCollector(session)
         messages.emit(
             DataChannelWrapperEvent.MessageFromRemoteConnectionId(
@@ -463,11 +502,12 @@ internal class IrohPeerdroidConnector(
         link.mutex.withLock {
             if (link.session !== session) return@withLock
 
-            Timber.w("🧊 ${session.connectionId.shortId} the session ended")
+            RadixConnectLog.w("🧊 ${session.connectionId.logId} iroh session ended by itself: ${session.summary()}")
+            events.record(session.connectionId, SOURCE, "session ended by itself")
             link.session = null
             sessions.remove(session.connectionId, session)
             setStatus(session.connectionId, PeerConnectionStatus.CLOSED)
-            release(session.handle)
+            release(session)
         }
         updateWatching()
     }
@@ -484,20 +524,26 @@ internal class IrohPeerdroidConnector(
         status.update { statuses ->
             if (sessions[session.connectionId] === session) statuses + (connectionId to peerConnectionStatus) else statuses
         }
-        if (previousStatus != peerConnectionStatus || session.loggedConnectionStatus != connectionStatus) {
+        val previousConnectionStatus = session.loggedConnectionStatus
+        if (previousStatus != peerConnectionStatus || previousConnectionStatus != connectionStatus) {
             session.loggedConnectionStatus = connectionStatus
-            logDiagnostics(session, "state changed", isFailure = false)
+            val change = "${previousConnectionStatus?.name?.lowercase() ?: "started"} → ${connectionStatus.name.lowercase()}"
+            // Every connect and disconnect is logged with the library's snapshot.
+            logDiagnostics(session, "iroh $change", isFailure = false)
+            events.record(session.connectionId, SOURCE, change)
         }
     }
 
     // One line with the library's summary (short endpoint ids, relay, path, RTT, last error), collapsed when repeated.
     private fun logDiagnostics(session: Session, event: String, isFailure: Boolean) {
-        val summary = runCatchingCancellable { session.handle.diagnostics().summary }
-            .getOrElse { error -> "no diagnostics (${error.javaClass.simpleName})" }
-        logThrottle.log(session.connectionId.id, "🧊 ${session.connectionId.shortId} $event: $summary") { line ->
-            if (isFailure) Timber.w(line) else Timber.i(line)
+        logThrottle.log(session.connectionId.id, "🧊 ${session.connectionId.logId} $event: ${session.summary()}") { line ->
+            if (isFailure) RadixConnectLog.w(line) else RadixConnectLog.i(line)
         }
     }
+
+    // The library's one-line snapshot: no secrets, IP addresses removed.
+    private fun Session.summary(): String = runCatchingCancellable { handle.diagnostics().summary }
+        .getOrElse { error -> "no diagnostics (${error.javaClass.simpleName})" }
 
     private fun setStatus(connectionId: ConnectionIdHolder, peerConnectionStatus: PeerConnectionStatus) {
         status.update { statuses -> statuses + (connectionId.id to peerConnectionStatus) }
@@ -535,11 +581,22 @@ internal class IrohPeerdroidConnector(
         val currentSessions = sessions.values.toList()
         if (currentSessions.isEmpty()) return
 
-        Timber.d("🧊 network changed, notifying ${currentSessions.size} session(s)")
-        coroutineScope {
-            currentSessions.forEach { session ->
-                launch { runCatchingCancellable { session.handle.networkChanged() } }
-            }
+        val failures = coroutineScope {
+            currentSessions.map { session ->
+                async {
+                    runCatchingCancellable { session.handle.networkChanged() }
+                        .exceptionOrNull()
+                        ?.let { error -> "${session.connectionId.logId}: ${error.describe()}" }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        currentSessions.forEach { session -> events.record(session.connectionId, SOURCE, "network change forwarded") }
+        // Collapsed when repeated: a flapping network changes often.
+        val line = "🧊 network changed: forwarded to ${currentSessions.size} iroh session(s)"
+        if (failures.isEmpty()) {
+            logThrottle.log(NETWORK_LOG_KEY, line) { RadixConnectLog.i(it) }
+        } else {
+            RadixConnectLog.w("$line, failed for ${failures.joinToString()}")
         }
     }
 
@@ -557,9 +614,8 @@ internal class IrohPeerdroidConnector(
         link.mutex.withLock {
             val session = link.session?.takeIf { it.relayUrl != relayUrl } ?: return@withLock
 
-            Timber.d("🧊 ${connectionId.shortId} the relay changed, restarting the session")
-            stopSession(link, session)
-            startSession(link, connectionId, session.password, session.generation).onFailure {
+            stopSession(link, session, reason = "the relay changed")
+            startSession(link, connectionId, session.password, session.generation, reason = "the relay changed").onFailure {
                 setStatus(connectionId, PeerConnectionStatus.CLOSED)
             }
         }
@@ -568,10 +624,10 @@ internal class IrohPeerdroidConnector(
 
     private suspend fun currentRelayUrl(): String? = sessionFactory.resolveRelayUrl(settings.irohRelayUrl.first())
 
-    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
-
     companion object {
         private val NETWORK_CHANGE_DEBOUNCE = 500.milliseconds
         private val STATUS_POLL_INTERVAL = 1.seconds
+        private const val SOURCE = "iroh"
+        private const val NETWORK_LOG_KEY = "network"
     }
 }

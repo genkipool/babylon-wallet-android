@@ -46,13 +46,13 @@ import rdx.works.peerdroid.di.IoDispatcher
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionHolder
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.RemoteClientHolder
 import rdx.works.peerdroid.domain.TransportDiagnostics
 import rdx.works.peerdroid.domain.WebSocketHolder
-import rdx.works.peerdroid.domain.shortId
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
@@ -82,6 +82,11 @@ interface PeerdroidConnector {
      * does not provide one.
      */
     fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics? = null
+
+    /**
+     * The last few things that happened to the link [connectionId] on this transport (no secrets), oldest first.
+     */
+    fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = emptyList()
 }
 
 internal class PeerdroidConnectorImpl(
@@ -114,6 +119,8 @@ internal class PeerdroidConnectorImpl(
 
     private val logThrottle = LogThrottle()
 
+    private val events = LinkEventLog()
+
     init {
         Timber.d("⚙️ init PeerdroidConnector")
     }
@@ -134,11 +141,12 @@ internal class PeerdroidConnectorImpl(
             if (mapOfWebSockets.containsKey(connectionId) &&
                 p2pTransportProfile == mapOfWebSockets[connectionId]?.p2pTransportProfile
             ) {
-                Timber.d("⚙️ already tried to establish a link connection with connectionId: $connectionId")
+                RadixConnectLog.d("⚙️ ${connectionId.logId} webrtc already started: kept")
                 return@withContext Result.success(Unit)
             }
 
-            Timber.d("⚙️ establishing a link connection with connectionId: $connectionId")
+            val startedAt = System.currentTimeMillis()
+            RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc starting: signaling server ${p2pTransportProfile.signalingServer}")
             val webSocketClient = WebSocketClient(applicationContext)
             webSocketClient.initSession(
                 connectionId = connectionId,
@@ -151,6 +159,9 @@ internal class PeerdroidConnectorImpl(
                     listenMessagesJob = job,
                     p2pTransportProfile = p2pTransportProfile
                 )
+                val elapsedMs = System.currentTimeMillis() - startedAt
+                RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc started: signaling server connected in $elapsedMs ms")
+                events.record(connectionId, SOURCE, "started: signaling server connected")
             }.onFailure { error ->
                 recordFailure(connectionId, "could not connect to the signaling server: ${error.describe()}")
             }
@@ -158,7 +169,10 @@ internal class PeerdroidConnectorImpl(
     }
 
     override suspend fun deleteConnector(connectionId: ConnectionIdHolder) {
-        Timber.d("⚙️ \uD83D\uDDD1️ delete link connection with connectionId: ${connectionId.id}")
+        if (mapOfWebSockets.containsKey(connectionId)) {
+            RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc stopping: the link is deleted or no longer uses webrtc")
+            events.record(connectionId, SOURCE, "stopped")
+        }
         lastErrors.remove(connectionId)
         logThrottle.forget(connectionId.id)
         withContext(ioDispatcher) {
@@ -185,13 +199,14 @@ internal class PeerdroidConnectorImpl(
             mapOfPeerConnections.values.removeAll(peerConnectionsForTermination.toSet())
             mapOfDataChannels.values.removeAll(dataChannelsForTermination.toSet())
             updatePeerConnectionStatus(connectionId = connectionId, isOpen = false, isDeleted = true)
-            Timber.d("⚙️ \uD83D\uDDD1️ link connection with connectionId: ${connectionId.id} deleted ✅")
+            RadixConnectLog.d("⚙️ ${connectionId.logId} webrtc stopped")
         }
     }
 
     override fun terminateConnectionToConnectorExtension() {
         applicationScope.launch(ioDispatcher) {
-            Timber.d("⚙️ \uD83D\uDEAB terminating all link connections and clear: websockets, peer connections, and data channels")
+            RadixConnectLog.i("⚙️ webrtc terminating every connection (${mapOfWebSockets.size} links)")
+            mapOfWebSockets.keys.forEach { connectionId -> events.record(connectionId, SOURCE, "stopped: all connections terminated") }
             mapOfWebSockets.values.forEach { webSocketHolder ->
                 webSocketHolder.listenMessagesJob.cancel()
                 webSocketHolder.webSocketClient.closeSession()
@@ -232,6 +247,8 @@ internal class PeerdroidConnectorImpl(
             recordFailure(event.connectionIdHolder, "data channel error (invalid or unverified message)")
         }
     }.flowOn(ioDispatcher).shareIn(scope = applicationScope, started = SharingStarted.WhileSubscribed())
+
+    override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = events.recent(connectionId)
 
     override fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics.WebRtc = TransportDiagnostics.WebRtc(
         status = _peerConnectionStatus.value[connectionId.id],
@@ -536,11 +553,11 @@ internal class PeerdroidConnectorImpl(
 
     // Logged with the short connection id and the reason, collapsed when repeated, and kept for the diagnostics.
     private fun recordFailure(connectionId: ConnectionIdHolder, reason: String) {
-        lastErrors[connectionId] = reason
-        logThrottle.log(connectionId.id, "⚙️ ${connectionId.shortId} WebRTC: $reason") { line -> Timber.w(line) }
+        val redactedReason = reason.redactIpAddresses()
+        lastErrors[connectionId] = redactedReason
+        events.record(connectionId, SOURCE, redactedReason)
+        logThrottle.log(connectionId.id, "⚙️ ${connectionId.logId} webrtc: $redactedReason") { line -> RadixConnectLog.w(line) }
     }
-
-    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
 
     private fun updatePeerConnectionStatus(
         connectionId: ConnectionIdHolder,
@@ -548,6 +565,7 @@ internal class PeerdroidConnectorImpl(
         isOpen: Boolean = false,
         isDeleted: Boolean = false
     ) {
+        val previousStatus = _peerConnectionStatus.value[connectionId.id]
         val mapOfPeerConnectionStatus = _peerConnectionStatus.value.toMutableMap()
         mapOfPeerConnectionStatus[connectionId.id] = if (isConnecting) {
             PeerConnectionStatus.CONNECTING
@@ -562,5 +580,17 @@ internal class PeerdroidConnectorImpl(
             mapOfPeerConnectionStatus.remove(connectionId.id)
         }
         _peerConnectionStatus.tryEmit(mapOfPeerConnectionStatus)
+        val status = mapOfPeerConnectionStatus[connectionId.id]
+        if (status != previousStatus) {
+            val change = "${previousStatus.describe()} → ${status.describe()}"
+            RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc status: $change (data channels: ${mapOfDataChannels.size})")
+            events.record(connectionId, SOURCE, change)
+        }
+    }
+
+    private fun PeerConnectionStatus?.describe(): String = this?.name?.lowercase() ?: "not running"
+
+    companion object {
+        private const val SOURCE = "webrtc"
     }
 }

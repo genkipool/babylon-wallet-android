@@ -11,8 +11,11 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.webrtc.DataChannel
 import rdx.works.peerdroid.data.PackageDto
+import rdx.works.peerdroid.data.describe
+import rdx.works.peerdroid.data.logId
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.messagechunking.assembleChunks
 import rdx.works.peerdroid.messagechunking.splitMessage
 import rdx.works.peerdroid.messagechunking.verifyAssembledMessage
@@ -28,35 +31,53 @@ data class DataChannelWrapper(
 
     init {
         Timber.d(
-            "📯 init DataChannelWrapper for remote connector: ${connectionIdHolder.id} " +
+            "📯 init DataChannelWrapper for ${connectionIdHolder.logId} " +
                 "with label the remote client id ${this.webRtcDataChannel.label()}",
         )
     }
 
+    /**
+     * Sends [message] in chunks. Fails with [MessageNotSentException] when the data channel did not take its first
+     * package (closed, or its send buffer is full), since the connector extension then cannot have received anything.
+     */
     suspend fun sendMessage(message: String): Result<Unit> {
         return try {
             val listOfPackages = splitMessage(messageInByteArray = message.toByteArray())
             listOfPackages.forEachIndexed { index, packageDto ->
                 if (index == 0) {
                     val metadata = packageDto as PackageDto.MetaData
-                    Timber.d("📯 send message 📦 with messageId = ${metadata.messageId} to remote connector: ${connectionIdHolder.id}")
-                    send(packageDto = metadata)
+                    Timber.d(
+                        "📯 send message 📦 with messageId = ${metadata.messageId} (${listOfPackages.size - 1} chunks) " +
+                            "to ${connectionIdHolder.logId}"
+                    )
+                    if (!send(packageDto = metadata)) {
+                        return Result.failure(MessageNotSentException(rejectedPackageReason()))
+                    }
                 } else {
                     val chunk = packageDto as PackageDto.Chunk
-                    send(packageDto = chunk)
+                    if (!send(packageDto = chunk)) {
+                        // Part of the message is out: it must not be sent again over another transport.
+                        return Result.failure(IllegalStateException("${rejectedPackageReason()} after $index packages"))
+                    }
                 }
             }
             Result.success(Unit)
         } catch (iobe: IndexOutOfBoundsException) {
-            Timber.e("📯 failed to wrap byte array to byte buffer: ${iobe.localizedMessage}❗")
+            Timber.e("📯 failed to wrap byte array to byte buffer: ${iobe.describe()}❗")
             Result.failure(Throwable("failed to wrap byte array to byte buffer: ${iobe.localizedMessage}"))
         } catch (exception: Exception) {
             if (exception is CancellationException) {
                 throw exception
             }
-            Timber.e("📯 failed to convert and send the message: ${exception.localizedMessage}❗")
+            Timber.e("📯 failed to convert and send the message: ${exception.describe()}❗")
             Result.failure(Throwable("failed to send message with exception: ${exception.localizedMessage}"))
         }
+    }
+
+    private fun rejectedPackageReason(): String {
+        val channelState = runCatching { "state ${webRtcDataChannel.state()}, ${webRtcDataChannel.bufferedAmount()} bytes buffered" }
+            .getOrElse { "disposed" }
+        return "the data channel did not accept the message ($channelState)"
     }
 
     private val currentListOfChunks = mutableListOf<PackageDto.Chunk>()
@@ -95,11 +116,11 @@ data class DataChannelWrapper(
                         }
                     }
                     is DataChannelMessage.RemoteConnectorReceivedMessage.Confirmation -> {
-                        Timber.d("📯 remote connector ${connectionIdHolder.id} received the message❕ ⬅️️")
+                        Timber.d("📯 ${connectionIdHolder.logId} received the message❕ ⬅️️")
                         emit(DataChannelEvent.ReceiveMessage.Confirmation(messageId = dataChannelMessage.messageId))
                     }
                     is DataChannelMessage.RemoteConnectorReceivedMessage.Error -> {
-                        Timber.d("📯 remote connector ${connectionIdHolder.id} failed to receive the message❗️ ⬅️️")
+                        Timber.d("📯 ${connectionIdHolder.logId} failed to receive the message❗️ ⬅️️")
                         emit(DataChannelEvent.ReceiveMessage.Error(messageId = dataChannelMessage.messageId))
                     }
                     is DataChannelMessage.StateChanged -> {
@@ -127,7 +148,7 @@ data class DataChannelWrapper(
                                 )
                                 Timber.d(
                                     "📯 forward the complete message with messageId = ${dataChannelEvent.messageId} " +
-                                        "from remote connector ${connectionIdHolder.id} to the wallet ✅"
+                                        "from ${connectionIdHolder.logId} to the wallet ✅"
                                 )
                             }
                             .onFailure {
@@ -135,7 +156,7 @@ data class DataChannelWrapper(
                             }
                     }
                     is DataChannelEvent.StateChanged -> {
-                        Timber.d("📯 state for remote connector: ${connectionIdHolder.id} changed: ${dataChannelEvent.state} 📶️")
+                        Timber.d("📯 state for ${connectionIdHolder.logId} changed: ${dataChannelEvent.state} 📶️")
                         emit(
                             DataChannelWrapperEvent.StateChangedForRemoteConnector(
                                 connectionIdHolder = connectionIdHolder,
@@ -196,7 +217,7 @@ data class DataChannelWrapper(
         val confirmationDto = PackageDto.ReceiveMessageConfirmation(
             messageId = messageId
         )
-        Timber.d("📯 send ReceiveMessageConfirmation ❕ for messageId = $messageId to remote connector ${connectionIdHolder.id} ➡️")
+        Timber.d("📯 send ReceiveMessageConfirmation ❕ for messageId = $messageId to ${connectionIdHolder.logId} ➡️")
         return send(packageDto = confirmationDto)
     }
 
@@ -205,7 +226,7 @@ data class DataChannelWrapper(
         val errorDto = PackageDto.ReceiveMessageError(
             messageId = messageId
         )
-        Timber.d("📯 send sendReceiveMessageError ❗️ or messageId = $messageId to remote connector ${connectionIdHolder.id} ➡️")
+        Timber.d("📯 send sendReceiveMessageError ❗️ or messageId = $messageId to ${connectionIdHolder.logId} ➡️")
         return send(errorDto)
     }
 
@@ -221,13 +242,13 @@ data class DataChannelWrapper(
     fun close() {
         Timber.d(
             "📯 DataChannelWrapper of ${this.webRtcDataChannel} close for remote connector: " +
-                "${connectionIdHolder.id} 🔻 and with remote client id ${this.webRtcDataChannel.label()}"
+                "${connectionIdHolder.logId} 🔻 and with remote client id ${this.webRtcDataChannel.label()}"
         )
         webRtcDataChannel.unregisterObserver()
         webRtcDataChannel.close()
         Timber.d(
             "📯 ${this.webRtcDataChannel} state: ${this.webRtcDataChannel.state()}, for remote connector: " +
-                "${connectionIdHolder.id} and with remote client id ${this.webRtcDataChannel.label()}"
+                "${connectionIdHolder.logId} and with remote client id ${this.webRtcDataChannel.label()}"
         )
     }
 }

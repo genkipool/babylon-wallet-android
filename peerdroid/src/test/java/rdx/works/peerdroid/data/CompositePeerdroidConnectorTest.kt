@@ -1,5 +1,6 @@
 package rdx.works.peerdroid.data
 
+import com.radixdlt.sargon.extensions.hex
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -11,25 +12,34 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.peerdroid.data.fakes.FakePeerdroidConnector
 import rdx.works.peerdroid.data.fakes.FakeTransportSettings
+import rdx.works.peerdroid.data.fakes.RecordingTree
 import rdx.works.peerdroid.data.fakes.password
 import rdx.works.peerdroid.data.fakes.transportProfile
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
+import kotlin.time.Duration.Companion.milliseconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CompositePeerdroidConnectorTest {
+
+    @get:Rule
+    val logs = RecordingTree()
 
     private val webRtc = FakePeerdroidConnector()
     private val iroh = FakePeerdroidConnector()
@@ -50,8 +60,20 @@ class CompositePeerdroidConnectorTest {
             connectors = mapOf(PeerdroidTransport.WEBRTC to webRtc, PeerdroidTransport.IROH to iroh),
             settings = settings,
             applicationScope = backgroundScope,
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            monotonicMillis = { testScheduler.currentTime }
         )
+    }
+
+    private fun interaction(id: String, body: String = "{}") = """{"interactionId":"$id","items":$body}"""
+
+    private fun TestScope.receiving(sut: CompositePeerdroidConnector): List<DataChannelWrapperEvent> {
+        val received = mutableListOf<DataChannelWrapperEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.dataChannelMessagesFromRemoteClients.toList(received)
+        }
+        runCurrent()
+        return received
     }
 
     // ---- which transports connect
@@ -538,5 +560,171 @@ class CompositePeerdroidConnectorTest {
         assertEquals(listOf(idA), iroh.connectedIds)
         assertTrue(webRtc.connectedIds.isEmpty())
         notStartedScope.cancel()
+    }
+
+    // ---- diagnostics: logs and recent events
+
+    @Test
+    fun `the transport that carried a message is logged with the interaction id, never the contents`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        val message = interaction(id = "4c1d2b6e-0f6e-4b0a-9a7e-2f1d3c4b5a69", body = """{"persona":"Alice"}""")
+
+        sut.sendDataChannelMessageToRemoteClient(idA, message)
+
+        val sent = logs.linesWith("sent interaction=4c1d2b6e-0f6e-4b0a-9a7e-2f1d3c4b5a69").single()
+        assertTrue(sent.message, sent.message.contains("link=${idA.take(8)} sent interaction=4c1d2b6e-0f6e-4b0a-9a7e-2f1d3c4b5a69 (${message.length} chars) over iroh"))
+        assertTrue(sent.message, sent.message.endsWith("(connected: [iroh, webrtc], order: [iroh, webrtc])"))
+        assertEquals(RadixConnectLog.TAG, sent.tag)
+        assertTrue(logs.linesWith("Alice").isEmpty())
+    }
+
+    @Test
+    fun `a fallback is logged with why the preferred transport did not send the message`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        iroh.sendResult = { Result.failure(MessageNotSentException("not connected")) }
+        webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
+
+        sut.sendDataChannelMessageToRemoteClient(idA, interaction(id = "abc"))
+
+        assertEquals(
+            listOf("W", "I"),
+            (logs.linesWith("interaction=abc")).map { it.toString().substringBefore("/") }
+        )
+        assertTrue(logs.linesWith("iroh did not send it (not sent, MessageNotSentException), falling back to webrtc").isNotEmpty())
+        assertTrue(logs.linesWith("sent interaction=abc (${interaction(id = "abc").length} chars) over webrtc").isNotEmpty())
+        assertEquals(
+            "message fell back from iroh to webrtc",
+            sut.linkDiagnostics().single { it.connectionId == idA }.recentEvents.last().description
+        )
+    }
+
+    @Test
+    fun `a message that may have been delivered is logged as an error, without a fallback`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
+        iroh.sendResult = { Result.failure(IllegalStateException("the peer did not confirm the message in time")) }
+
+        sut.sendDataChannelMessageToRemoteClient(idA, interaction(id = "abc"))
+
+        val error = logs.linesWith("could not send interaction=abc").single()
+        assertEquals("E", error.toString().substringBefore("/"))
+        assertTrue(error.message, error.message.contains("iroh failed (maybe delivered, IllegalStateException)"))
+        assertTrue(logs.linesWith("falling back").isEmpty())
+    }
+
+    @Test
+    fun `the same interaction arriving over both transports is handed over once`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        val received = receiving(sut)
+        val message = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "abc"))
+
+        iroh.messages.emit(message)
+        advanceTimeBy(1_500.milliseconds)
+        webRtc.messages.emit(message)
+        runCurrent()
+
+        assertEquals(listOf(message), received)
+        assertTrue(
+            logs.linesWith("dropped a duplicate of interaction=abc (${interaction(id = "abc").length} chars) over webrtc: first received over iroh 1500 ms earlier")
+                .isNotEmpty()
+        )
+    }
+
+    @Test
+    fun `the same interaction is handed over again once the duplicate window is over`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        val received = receiving(sut)
+        val message = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "abc"))
+
+        iroh.messages.emit(message)
+        advanceTimeBy(IncomingMessageDeduplicator.DEFAULT_WINDOW_MS.milliseconds)
+        iroh.messages.emit(message)
+        runCurrent()
+
+        assertEquals(listOf(message, message), received)
+    }
+
+    @Test
+    fun `different interactions and messages without an interaction id are never dropped`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        val received = receiving(sut)
+        val first = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "abc"))
+        val second = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "def"))
+        val noId = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), "{}")
+        // The same interaction on another link is another message.
+        val otherLink = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idB), interaction(id = "abc"))
+
+        listOf(first, second, noId, noId, otherLink).forEach { iroh.messages.emit(it) }
+        runCurrent()
+
+        assertEquals(listOf(first, second, noId, noId, otherLink), received)
+        assertEquals(1, logs.linesWith("received interaction=abc (${interaction(id = "abc").length} chars) over iroh").count { "link=${idA.take(8)}" in it.message })
+    }
+
+    @Test
+    fun `every change of the merged status of a link is logged with the status of each transport`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        listOf(
+            webRtc to PeerConnectionStatus.CONNECTING,
+            webRtc to PeerConnectionStatus.OPEN,
+            iroh to PeerConnectionStatus.OPEN,
+            webRtc to PeerConnectionStatus.CLOSED,
+            iroh to PeerConnectionStatus.CLOSED
+        ).forEach { (transport, status) ->
+            transport.setStatus(idA, status)
+            runCurrent()
+        }
+        advanceTimeBy(2_000.milliseconds)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                "status: not running → connecting (iroh=not running, webrtc=connecting)",
+                "status: connecting → open (iroh=not running, webrtc=open)",
+                "status: open → closed (iroh=closed, webrtc=closed)",
+                "status: closed → open (iroh=open, webrtc=closed, connected again after 2000 ms)"
+            ),
+            logs.linesWith("status:").map { it.message.substringAfter("link=${idA.take(8)} ") }
+        )
+    }
+
+    @Test
+    fun `the diagnostics hold the recent events of the link and of its transports, oldest first`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        iroh.recentEventsOf = { listOf(LinkEvent(atMillis = 0, source = "iroh", description = "session started (connect)")) }
+
+        val events = sut.linkDiagnostics().single().recentEvents
+
+        assertEquals(LinkEvent(atMillis = 0, source = "iroh", description = "session started (connect)"), events.first())
+        assertEquals("link", events.last().source)
+        assertTrue(events.last().description, events.last().description.startsWith("connecting over [iroh, webrtc]"))
+    }
+
+    @Test
+    fun `neither the diagnostics nor the logs ever hold the password or the full connection id`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        webRtc.connectResult = Result.failure(IllegalStateException("signaling server unreachable"))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        iroh.sendResult = { Result.failure(MessageNotSentException("not connected")) }
+        sut.sendDataChannelMessageToRemoteClient(idA, interaction(id = "abc"))
+        iroh.setStatus(idA, PeerConnectionStatus.CLOSED)
+
+        val diagnostics = sut.linkDiagnostics().single()
+        val password = passwordA.value.hex
+
+        assertFalse(diagnostics.toString().contains(password))
+        assertFalse(diagnostics.recentEvents.toString().contains(idA))
+        assertTrue(logs.lines.isNotEmpty())
+        assertNull(logs.lines.firstOrNull { password in it.message || idA in it.message })
     }
 }

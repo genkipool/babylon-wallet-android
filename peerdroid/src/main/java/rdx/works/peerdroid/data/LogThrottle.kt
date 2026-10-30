@@ -5,7 +5,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Keeps repeated identical log lines from flooding the logs: a line is logged when it differs from the previous one
  * for the same key, or when [windowMs] passed since that key last logged. The repetitions skipped meanwhile are counted
- * into the next line that is logged.
+ * into the next line that is logged: the same line once the window is over, or a line of its own right before a
+ * different line.
  *
  * @param clock milliseconds, injectable for tests.
  */
@@ -24,20 +25,32 @@ internal class LogThrottle(
      */
     fun log(key: String, line: String, log: (String) -> Unit) {
         val now = clock()
-        var lineToLog: String? = null
+        val linesToLog = mutableListOf<String>()
         entries.compute(key) { _, previous ->
             when {
-                previous == null || previous.line != line || now - previous.loggedAt >= windowMs -> {
-                    val skipped = previous?.takeIf { it.line == line }?.skipped ?: 0
-                    lineToLog = if (skipped > 0) "$line (repeated $skipped more times)" else line
+                previous == null -> {
+                    linesToLog += line
+                    Entry(line = line, loggedAt = now, skipped = 0)
+                }
+
+                previous.line != line -> {
+                    if (previous.skipped > 0) linesToLog += previous.line.repeated(previous.skipped)
+                    linesToLog += line
+                    Entry(line = line, loggedAt = now, skipped = 0)
+                }
+
+                now - previous.loggedAt >= windowMs -> {
+                    linesToLog += if (previous.skipped > 0) line.repeated(previous.skipped) else line
                     Entry(line = line, loggedAt = now, skipped = 0)
                 }
 
                 else -> Entry(line = previous.line, loggedAt = previous.loggedAt, skipped = previous.skipped + 1)
             }
         }
-        lineToLog?.let(log)
+        linesToLog.forEach(log)
     }
+
+    private fun String.repeated(times: Int) = "$this (repeated $times more times)"
 
     /**
      * Forgets [key], e.g. once its link is deleted.

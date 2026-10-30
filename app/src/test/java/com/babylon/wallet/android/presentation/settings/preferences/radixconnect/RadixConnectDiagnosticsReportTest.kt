@@ -1,15 +1,23 @@
 package com.babylon.wallet.android.presentation.settings.preferences.radixconnect
 
 import com.babylon.wallet.android.data.repository.radixconnect.IrohRelayServer
+import com.radixdlt.sargon.Exactly32Bytes
+import com.radixdlt.sargon.RadixConnectPassword
+import com.radixdlt.sargon.extensions.hex
+import com.radixdlt.sargon.extensions.init
+import com.radixdlt.sargon.extensions.toBagOfBytes
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
 import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.IrohPath
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.LinkDiagnostics
+import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
+import java.util.Base64
 
 class RadixConnectDiagnosticsReportTest {
 
@@ -53,7 +61,8 @@ class RadixConnectDiagnosticsReportTest {
         appVersion = "1.22.2 (95)",
         transport = RadixConnectTransport.AUTOMATIC,
         relayServer = relayServer,
-        connectors = connectors
+        connectors = connectors,
+        nowMillis = NOW
     )
 
     @Test
@@ -120,5 +129,70 @@ class RadixConnectDiagnosticsReportTest {
             listOf("\"Chrome on my laptop\" (link 1a2b3c4d): not running", "  no transport"),
             report(listOf(idle)).lines().takeLast(2)
         )
+    }
+
+    @Test
+    fun `the last few events of a connector are listed, oldest first, with their age`() {
+        val events = (1..10).map { index ->
+            LinkEvent(atMillis = NOW - (10 - index) * 1_000L, source = "link", description = "event $index")
+        }
+        val withEvents = connector.copy(diagnostics = connector.diagnostics.copy(recentEvents = events))
+
+        val lines = report(listOf(withEvents)).lines()
+
+        assertEquals(
+            listOf(
+                "  recent events:",
+                "    7 s ago: link: event 3",
+                "    6 s ago: link: event 4",
+                "    5 s ago: link: event 5",
+                "    4 s ago: link: event 6",
+                "    3 s ago: link: event 7",
+                "    2 s ago: link: event 8",
+                "    1 s ago: link: event 9",
+                "    0 s ago: link: event 10"
+            ),
+            lines.takeLast(9)
+        )
+    }
+
+    @Test
+    fun `older and repeated events are described as such`() {
+        val events = listOf(
+            LinkEvent(atMillis = NOW - 7_200_000, source = "webrtc", description = "peer connection failed"),
+            LinkEvent(atMillis = NOW - 125_000, source = "iroh", description = "connected → disconnected", count = 3)
+        )
+        val withEvents = connector.copy(diagnostics = connector.diagnostics.copy(recentEvents = events))
+
+        assertEquals(
+            listOf("    2 h ago: webrtc: peer connection failed", "    2 min ago: iroh: connected → disconnected (3 times)"),
+            report(listOf(withEvents)).lines().takeLast(2)
+        )
+    }
+
+    @Test
+    fun `the report never holds the password of a link`() {
+        val password = RadixConnectPassword(
+            value = Exactly32Bytes.init(ByteArray(32) { index -> (index * 7 + 3).toByte() }.toBagOfBytes())
+        )
+        val passwordBytes = ByteArray(32) { index -> (index * 7 + 3).toByte() }
+        val connectionId = ConnectionIdHolder(password).id
+        val linked = connector.copy(
+            diagnostics = connector.diagnostics.copy(
+                connectionId = connectionId,
+                recentEvents = listOf(LinkEvent(atMillis = NOW, source = "link", description = "connecting over [iroh, webrtc]"))
+            )
+        )
+
+        val report = report(listOf(linked))
+
+        assertFalse(report.contains(password.value.hex, ignoreCase = true))
+        assertFalse(report.contains(Base64.getEncoder().encodeToString(passwordBytes)))
+        assertFalse(report.contains(connectionId))
+        assertEquals(true, report.contains("(link ${connectionId.take(8)})"))
+    }
+
+    private companion object {
+        const val NOW = 1_800_000_000_000L
     }
 }

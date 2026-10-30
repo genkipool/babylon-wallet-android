@@ -3,6 +3,7 @@ package rdx.works.peerdroid.messagechunking
 import com.radixdlt.sargon.extensions.hex
 import rdx.works.core.hash
 import rdx.works.peerdroid.data.PackageDto
+import rdx.works.peerdroid.data.describe
 import timber.log.Timber
 
 private const val ERROR_MESSAGE_HASHES_MISMATCH = "Message hashes mismatch"
@@ -30,7 +31,7 @@ fun verifyAssembledMessage(
         Timber.d("📯 🧱 hash of assembled message verified successfully")
         Result.success(Unit)
     } catch (exception: Exception) {
-        Timber.e("📯 🧱 failed to verify hash of assembled message: ${exception.localizedMessage}")
+        Timber.e("📯 🧱 failed to verify hash of assembled message: ${exception.describe()}")
         Result.failure(
             Throwable("no metadata chunk")
         )

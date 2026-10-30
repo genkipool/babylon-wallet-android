@@ -134,4 +134,16 @@ class RadixConnectSettingsViewModelTest : StateViewModelTest<RadixConnectSetting
         assertTrue(report.contains(connectionId.take(8)))
         assertFalse(report.contains(connectionId))
     }
+
+    @Test
+    fun `the copied diagnostics never hold the password of a link`() = runTest {
+        val vm = vm.value
+        backgroundScope.launch { vm.connectorDiagnostics.collect {} }
+        runCurrent()
+
+        val report = vm.diagnosticsReport()
+
+        assertTrue(report.contains(link.displayName))
+        assertFalse(report.contains(link.connectionPassword.value.hex, ignoreCase = true))
+    }
 }

@@ -23,6 +23,16 @@ class LogThrottleTest {
     }
 
     @Test
+    fun `the skipped repetitions are reported before a different line`() {
+        log("a", "dial timed out")
+        log("a", "dial timed out")
+        log("a", "dial timed out")
+        log("a", "connected")
+
+        assertEquals(listOf("dial timed out", "dial timed out (repeated 2 more times)", "connected"), logged)
+    }
+
+    @Test
     fun `a different line is logged at once`() {
         log("a", "dial timed out")
         log("a", "connected")

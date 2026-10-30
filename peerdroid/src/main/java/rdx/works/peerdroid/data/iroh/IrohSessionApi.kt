@@ -1,10 +1,10 @@
 package rdx.works.peerdroid.data.iroh
 
 import com.radixdlt.sargon.RadixConnectPassword
+import rdx.works.peerdroid.data.RadixConnectLog
 import rdx.works.peerdroid.data.runCatchingCancellable
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
-import timber.log.Timber
 
 /**
  * Relay settings of the iroh library. The only iroh type the app sees (for the debug settings).
@@ -63,8 +63,9 @@ internal interface IrohSessionHandle {
      * Sends [message] and waits until the peer confirmed it.
      *
      * @throws MessageNotSentException when nothing was sent (not connected, or shut down) and the message may be
-     * sent over another transport. Any other exception means the message may have been delivered, or must not be
-     * sent again for another reason.
+     * sent over another transport.
+     * @throws MessageNotConfirmedException when the peer did not confirm it in time. This and any other exception
+     * mean the message may have been delivered, or must not be sent again for another reason.
      */
     suspend fun send(message: String)
 
@@ -78,6 +79,15 @@ internal interface IrohSessionHandle {
      */
     suspend fun shutdownAndClose()
 }
+
+/**
+ * The connector extension did not confirm a message within [limitMs]: it may have received it, so the message must
+ * not be sent again over another transport.
+ */
+internal class MessageNotConfirmedException(
+    val limitMs: Long,
+    cause: Throwable? = null
+) : Exception("the connector extension did not confirm the message within $limitMs ms", cause)
 
 internal enum class IrohConnectionStatus {
     CONNECTING,
@@ -104,6 +114,6 @@ internal fun IrohRelayConfig.resolveRelayUrl(relayUrl: String?): String? {
     val error = runCatchingCancellable { validateRelayUrl(candidate) }
         .getOrElse { exception -> "it could not be validated (${exception.javaClass.simpleName})" }
         ?: return candidate
-    Timber.w("🧊 ignoring the configured iroh relay ($error), using the public relays")
+    RadixConnectLog.w("🧊 ignoring the configured iroh relay ($error), using the public relays")
     return null
 }

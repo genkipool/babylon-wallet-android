@@ -18,10 +18,12 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import rdx.works.peerdroid.data.fakes.FakeIrohSessionFactory
 import rdx.works.peerdroid.data.fakes.FakeNetworkChangeMonitor
 import rdx.works.peerdroid.data.fakes.FakeTransportSettings
+import rdx.works.peerdroid.data.fakes.RecordingTree
 import rdx.works.peerdroid.data.fakes.password
 import rdx.works.peerdroid.data.fakes.transportProfile
 import rdx.works.peerdroid.domain.ConnectionIdHolder
@@ -33,6 +35,9 @@ import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class IrohPeerdroidConnectorTest {
+
+    @get:Rule
+    val logs = RecordingTree()
 
     private val factory = FakeIrohSessionFactory()
     private val settings = FakeTransportSettings()
@@ -509,5 +514,86 @@ class IrohPeerdroidConnectorTest {
     @Test
     fun `iroh messages never expose their contents through toString`() {
         assertFalse(IrohEvent.Message("""{"secret":"value"}""").toString().contains("secret"))
+    }
+
+    // ---- diagnostics: logs and recent events
+
+    @Test
+    fun `every connect and disconnect is logged with the library's snapshot and kept as an event`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.DISCONNECTED))
+        runCurrent()
+
+        assertEquals(
+            listOf(
+                "link=${idA.id.take(8)} iroh started → connected: wallet 1111111111 → 2222222222 state=connected",
+                "link=${idA.id.take(8)} iroh connected → disconnected: wallet 1111111111 → 2222222222 state=disconnected"
+            ),
+            logs.linesWith(" iroh ").filter { "→" in it.message && "state=" in it.message }.map { it.message.substringAfter("🧊 ") }
+        )
+        assertEquals(
+            listOf("session started (connect)", "started → connected", "connected → disconnected"),
+            sut.recentEvents(idA).map { it.description }
+        )
+    }
+
+    @Test
+    fun `a stopped session is logged with why and with its last snapshot`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.deleteConnector(idA)
+
+        val line = logs.linesWith("iroh session stopping").single()
+        assertTrue(
+            line.message,
+            line.message.endsWith("(the link is deleted or no longer uses iroh): wallet 1111111111 → 2222222222 state=connecting")
+        )
+    }
+
+    @Test
+    fun `a message the connector extension did not confirm in time is reported with the limit`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        session.sendError = MessageNotConfirmedException(limitMs = 10_000)
+
+        val result = sut.sendDataChannelMessageToRemoteClient(idA.id, "{}")
+
+        assertTrue(result.exceptionOrNull() is MessageNotConfirmedException)
+        assertEquals("send: not confirmed within the 10000 ms limit (maybe delivered)", sut.diagnostics(idA).lastError)
+        assertEquals("a message failed: not confirmed within the 10000 ms limit (maybe delivered)", sut.recentEvents(idA).last().description)
+    }
+
+    @Test
+    fun `forwarded network changes are logged once per burst`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        runCurrent()
+
+        repeat(3) { networkMonitor.changes.emit(Unit) }
+        advanceTimeBy(1_000)
+
+        assertEquals(1, logs.linesWith("network changed: forwarded to 2 iroh session(s)").size)
+        assertEquals("network change forwarded", sut.recentEvents(idB).last().description)
+    }
+
+    @Test
+    fun `the same link linked twice at once is reported`() = runTest {
+        val sut = connector()
+
+        sut.withSessionPaused(idA) { sut.withSessionPaused(idA) { Unit } }
+
+        assertEquals(1, logs.linesWith("link=${idA.id.take(8)} is being linked 2 times at once").size)
     }
 }

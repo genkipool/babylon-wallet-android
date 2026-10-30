@@ -27,6 +27,7 @@ import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
 import rdx.works.peerdroid.domain.IrohPath
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
+import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
@@ -139,6 +140,10 @@ class FakePeerdroidConnector : PeerdroidConnector {
     var diagnosticsOf: (ConnectionIdHolder) -> TransportDiagnostics? = { null }
 
     override fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics? = diagnosticsOf(connectionId)
+
+    var recentEventsOf: (ConnectionIdHolder) -> List<LinkEvent> = { emptyList() }
+
+    override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = recentEventsOf(connectionId)
 }
 
 internal class FakeIrohSession(

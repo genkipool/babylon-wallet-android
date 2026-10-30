@@ -25,11 +25,28 @@ interface RadixConnectDiagnostics {
  * @param connectionId the [ConnectionIdHolder.id] of the link.
  * @param status the merged status of its transports, null if none reports one.
  * @param transports one entry per transport the link uses.
+ * @param recentEvents the last few things that happened to the link, oldest first.
  */
 data class LinkDiagnostics(
     val connectionId: String,
     val status: PeerConnectionStatus?,
-    val transports: List<TransportDiagnostics>
+    val transports: List<TransportDiagnostics>,
+    val recentEvents: List<LinkEvent> = emptyList()
+)
+
+/**
+ * Something that happened to a link (a transport connected, a message fell back to the other transport...), for
+ * the diagnostics. Holds no secrets and no message contents.
+ *
+ * @param atMillis when it last happened, in milliseconds since the epoch.
+ * @param source the transport it happened on ("iroh", "webrtc"), or "link" for the link as a whole.
+ * @param count how many times in a row it happened.
+ */
+data class LinkEvent(
+    val atMillis: Long,
+    val source: String,
+    val description: String,
+    val count: Int = 1
 )
 
 sealed interface TransportDiagnostics {
