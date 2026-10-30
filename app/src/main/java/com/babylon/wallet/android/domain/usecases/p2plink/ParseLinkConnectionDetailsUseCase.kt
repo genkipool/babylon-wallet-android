@@ -28,13 +28,18 @@ class ParseLinkConnectionDetailsUseCase @Inject constructor(
             return Result.failure(throwable)
         }
 
-        runCatching {
+        // The connector extension signs the link's password with the key it is identified by: a QR whose signature
+        // does not match (forged, or carrying another connector's public key) must be rejected.
+        val isSignatureValid = runCatching {
             SignatureWithPublicKey.Ed25519(
                 publicKey = content.publicKeyOfOtherParty,
                 signature = content.signature
             ).isValid(content.password.messageHash())
-        }.getOrElse { throwable ->
-            Timber.e("Failed to verify the link signature: ${content.signature} Error: ${throwable.message}")
+        }.onFailure { throwable ->
+            Timber.e("Failed to verify the link signature. Error: ${throwable.message}")
+        }.getOrDefault(false)
+        if (!isSignatureValid) {
+            Timber.w("Rejected a link QR whose signature does not match its public key")
             return Result.failure(RadixWalletException.LinkConnectionException.InvalidSignature)
         }
 
