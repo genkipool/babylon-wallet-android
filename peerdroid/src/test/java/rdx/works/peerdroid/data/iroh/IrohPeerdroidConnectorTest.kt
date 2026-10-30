@@ -26,6 +26,7 @@ import rdx.works.peerdroid.data.fakes.password
 import rdx.works.peerdroid.data.fakes.transportProfile
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.IrohPath
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import kotlin.time.Duration.Companion.seconds
@@ -441,6 +442,53 @@ class IrohPeerdroidConnectorTest {
         runCurrent()
 
         assertTrue(factory.activeSessions().isEmpty())
+    }
+
+    @Test
+    fun `the diagnostics of a link report its session`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        val diagnostics = sut.diagnostics(idA)
+
+        assertEquals(PeerConnectionStatus.OPEN, diagnostics.status)
+        val session = requireNotNull(diagnostics.session)
+        assertEquals(IrohPath.DIRECT, session.path)
+        assertEquals(42L, session.rttMs)
+        assertTrue(session.isRelayConnected)
+    }
+
+    @Test
+    fun `a link that could not start reports why`() = runTest {
+        factory.startError = IllegalStateException("invalid relay URL")
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        val diagnostics = sut.diagnostics(idA)
+
+        assertNull(diagnostics.status)
+        assertNull(diagnostics.session)
+        assertEquals("start: IllegalStateException invalid relay URL", diagnostics.lastError)
+    }
+
+    @Test
+    fun `a failed send is reported without the message contents`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        session.sendError = IllegalStateException("the peer did not confirm the message in time")
+
+        sut.sendDataChannelMessageToRemoteClient(idA.id, """{"secret":"value"}""")
+
+        val lastError = requireNotNull(sut.diagnostics(idA).lastError)
+        assertTrue(lastError.startsWith("send: "))
+        assertFalse(lastError.contains("secret"))
     }
 
     @Test

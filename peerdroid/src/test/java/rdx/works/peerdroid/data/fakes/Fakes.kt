@@ -25,8 +25,11 @@ import rdx.works.peerdroid.data.iroh.IrohSessionHandle
 import rdx.works.peerdroid.data.iroh.NetworkChangeMonitor
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
+import rdx.works.peerdroid.domain.IrohPath
+import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
+import rdx.works.peerdroid.domain.TransportDiagnostics
 
 fun password(seed: Int): RadixConnectPassword = RadixConnectPassword(
     value = Exactly32Bytes.init(ByteArray(32) { index -> (seed + index).toByte() }.toBagOfBytes())
@@ -41,14 +44,30 @@ val transportProfile = P2pTransportProfile(
 
 class FakeTransportSettings(
     transport: RadixConnectTransport = RadixConnectTransport.DEFAULT,
-    relayUrl: String? = null
+    relayUrl: String? = null,
+    irohCapableConnectionIds: Set<String> = emptySet()
 ) : RadixConnectTransportSettings {
 
     val transportState = MutableStateFlow(transport)
     val relayUrlState = MutableStateFlow(relayUrl)
+    val irohCapableState = MutableStateFlow(irohCapableConnectionIds)
+
+    val remembered = mutableListOf<String>()
+    val forgotten = mutableListOf<String>()
 
     override val transport: Flow<RadixConnectTransport> = transportState
     override val irohRelayUrl: Flow<String?> = relayUrlState
+    override val irohCapableConnectionIds: Flow<Set<String>> = irohCapableState
+
+    override suspend fun rememberIrohSupport(connectionId: ConnectionIdHolder) {
+        remembered += connectionId.id
+        irohCapableState.value = irohCapableState.value + connectionId.id
+    }
+
+    override suspend fun forgetLink(connectionId: ConnectionIdHolder) {
+        forgotten += connectionId.id
+        irohCapableState.value = irohCapableState.value - connectionId.id
+    }
 }
 
 /**
@@ -116,6 +135,10 @@ class FakePeerdroidConnector : PeerdroidConnector {
         val results = statuses.value.keys.map { connectorId -> sendDataChannelMessageToRemoteClient(connectorId, message) }
         return results.firstOrNull { it.isSuccess } ?: Result.failure(MessageNotSentException("none connected"))
     }
+
+    var diagnosticsOf: (ConnectionIdHolder) -> TransportDiagnostics? = { null }
+
+    override fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics? = diagnosticsOf(connectionId)
 }
 
 internal class FakeIrohSession(
@@ -162,6 +185,20 @@ internal class FakeIrohSession(
     }
 
     override fun status(): IrohConnectionStatus = currentStatus
+
+    var lastError: String? = null
+
+    override fun diagnostics(): IrohSessionDiagnostics = IrohSessionDiagnostics(
+        relayUrl = relayUrl ?: FakeIrohSessionFactory.DEFAULT_RELAY,
+        isRelayConnected = true,
+        relayError = null,
+        path = if (isConnected) IrohPath.DIRECT else null,
+        rttMs = if (isConnected) 42 else null,
+        failedAttempts = if (isConnected) 0 else 1,
+        lastError = lastError,
+        connectedForMs = if (isConnected) 1_000 else null,
+        summary = "wallet 1111111111 → 2222222222 state=${currentStatus.name.lowercase()}"
+    )
 
     override suspend fun send(message: String) {
         sendError?.let { throw it }
@@ -243,6 +280,10 @@ class FakePeerdroidLink(
 
     var addConnectionCount = 0
     var wasCancelled = false
+
+    // A losing attempt is cancelled, possibly before it even started.
+    val wasCancelledOrNeverStarted: Boolean
+        get() = wasCancelled || addConnectionCount == 0
     val sentMessages = mutableListOf<String>()
 
     override suspend fun addConnection(

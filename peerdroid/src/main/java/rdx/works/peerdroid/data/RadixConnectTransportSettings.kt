@@ -2,14 +2,15 @@ package rdx.works.peerdroid.data
 
 import kotlinx.coroutines.flow.Flow
 import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.peerdroid.domain.ConnectionIdHolder
 
 /**
- * The Radix Connect transport settings peerdroid follows. Provided by the app.
+ * The Radix Connect settings peerdroid follows, and what it learns about the links. Provided by the app.
  */
 interface RadixConnectTransportSettings {
 
     /**
-     * The transport(s) to use for linked connectors.
+     * How the linked connectors are reached.
      */
     val transport: Flow<RadixConnectTransport>
 
@@ -17,4 +18,19 @@ interface RadixConnectTransportSettings {
      * The iroh relay server to use, or null for the library's default relay.
      */
     val irohRelayUrl: Flow<String?>
+
+    /**
+     * The ids ([ConnectionIdHolder.id]) of the links known to support iroh.
+     */
+    val irohCapableConnectionIds: Flow<Set<String>>
+
+    /**
+     * Remembers that the connector extension of [connectionId] supports iroh.
+     */
+    suspend fun rememberIrohSupport(connectionId: ConnectionIdHolder)
+
+    /**
+     * Forgets everything learned about [connectionId], once the link is deleted.
+     */
+    suspend fun forgetLink(connectionId: ConnectionIdHolder)
 }

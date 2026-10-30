@@ -17,6 +17,7 @@ import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import rdx.works.peerdroid.data.runCatchingCancellable
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.MessageNotSentException
+import rdx.works.peerdroid.domain.shortId
 import timber.log.Timber
 import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicReference
@@ -46,7 +47,7 @@ internal class IrohPeerdroidLink(
         connectionListener: PeerdroidLink.ConnectionListener
     ): Result<Unit> = withContext(ioDispatcher) {
         val connectionId = ConnectionIdHolder(p2pLink)
-        Timber.tag(LOG_TAG).d("🧊 start linking connector ${connectionId.id} over iroh")
+        Timber.tag(LOG_TAG).d("🧊 ${connectionId.shortId} start linking over iroh")
         // The linking session has the same endpoint key as the regular session of this link (when re-linking an
         // existing connector, or when the link is saved before this session is closed): keep that one stopped.
         irohConnector.withSessionPaused(connectionId) {
@@ -62,7 +63,9 @@ internal class IrohPeerdroidLink(
             ?: return Result.failure(MessageNotSentException("no iroh linking session for connector $connectionId"))
 
         Timber.tag(LOG_TAG).d("🧊 sending the link client message to the connector extension")
-        return runCatchingCancellable { session.handle.send(Json.encodeToString(message)) }
+        return runCatchingCancellable { session.handle.send(Json.encodeToString(message)) }.onFailure { error ->
+            Timber.tag(LOG_TAG).w("🧊 failed to send the link client message (${error.describe()}): ${session.summary()}")
+        }
     }
 
     private suspend fun link(
@@ -74,7 +77,7 @@ internal class IrohPeerdroidLink(
             val relayUrl = sessionFactory.resolveRelayUrl(settings.irohRelayUrl.first())
             sessionFactory.startWalletSession(password = p2pLink.connectionPassword, relayUrl = relayUrl)
         }.getOrElse { error ->
-            Timber.tag(LOG_TAG).w("🧊 failed to start the iroh linking session: ${error.javaClass.simpleName}")
+            Timber.tag(LOG_TAG).w("🧊 ${connectionId.shortId} failed to start the iroh linking session: ${error.describe()}")
             return Result.failure(error)
         }
 
@@ -105,14 +108,22 @@ internal class IrohPeerdroidLink(
         connectionListener: PeerdroidLink.ConnectionListener
     ): Result<Unit> {
         if (withTimeoutOrNull(connectTimeout) { isConnected.await() } != true) {
-            Timber.tag(LOG_TAG).w("🧊 could not reach the connector extension over iroh")
+            Timber.tag(LOG_TAG).w("🧊 could not reach the connector extension over iroh: ${session.summary()}")
             return Result.failure(TimeoutException("could not reach the connector extension over iroh within $connectTimeout"))
         }
 
-        Timber.tag(LOG_TAG).d("🧊 connected to the connector extension over iroh")
+        Timber.tag(LOG_TAG).i("🧊 connected to the connector extension over iroh: ${session.summary()}")
         linkingSession.set(session)
-        return connectionListener.completeLinking(session.connectionId)
+        return connectionListener.completeLinking(session.connectionId).onFailure { error ->
+            Timber.tag(LOG_TAG).w("🧊 failed to complete the linking over iroh (${error.describe()}): ${session.summary()}")
+        }
     }
+
+    // The library's one-line snapshot (short endpoint ids, relay, last error...): no secrets.
+    private fun LinkingSession.summary(): String = runCatchingCancellable { handle.diagnostics().summary }
+        .getOrElse { error -> "no diagnostics (${error.javaClass.simpleName})" }
+
+    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
 
     // Completes [isConnected] with true once connected, or with false if the session ends first. The pairing popup
     // sends nothing but the connection itself, so any message is ignored.

@@ -21,8 +21,18 @@ import org.webrtc.PeerConnectionFactory
 import rdx.works.peerdroid.data.CompositePeerdroidConnector
 import rdx.works.peerdroid.data.PeerdroidConnector
 import rdx.works.peerdroid.data.PeerdroidConnectorImpl
+import rdx.works.peerdroid.data.PeerdroidTransport
 import rdx.works.peerdroid.data.RadixConnectTransportSettings
+import rdx.works.peerdroid.domain.RadixConnectDiagnostics
 import javax.inject.Singleton
+
+/**
+ * The Radix Connect singletons. Opaque outside peerdroid: the app gets the [PeerdroidConnector] and the
+ * [RadixConnectDiagnostics] interfaces of the same instance.
+ */
+class RadixConnectComponents internal constructor(
+    internal val connector: CompositePeerdroidConnector
+)
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -92,21 +102,32 @@ object PeerdroidConnectorModule {
     )
 
     /**
-     * The connector the app uses: WebRTC and/or iroh, following [RadixConnectTransportSettings].
+     * The connector the app uses: WebRTC and/or iroh per link, following [RadixConnectTransportSettings].
      */
     @Provides
     @Singleton
-    internal fun providePeerdroidConnector(
+    internal fun provideRadixConnectComponents(
         @WebRtcTransport webRtcConnector: PeerdroidConnector,
         @IrohTransport irohConnector: PeerdroidConnector,
         settings: RadixConnectTransportSettings,
         @ApplicationScope applicationScope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher
-    ): PeerdroidConnector = CompositePeerdroidConnector(
-        webRtcConnector = webRtcConnector,
-        irohConnector = irohConnector,
-        settings = settings,
-        applicationScope = applicationScope,
-        ioDispatcher = ioDispatcher
+    ): RadixConnectComponents = RadixConnectComponents(
+        connector = CompositePeerdroidConnector(
+            connectors = mapOf(
+                PeerdroidTransport.WEBRTC to webRtcConnector,
+                PeerdroidTransport.IROH to irohConnector
+            ),
+            settings = settings,
+            applicationScope = applicationScope,
+            ioDispatcher = ioDispatcher
+        )
     )
+
+    @Provides
+    internal fun providePeerdroidConnector(components: RadixConnectComponents): PeerdroidConnector = components.connector
+
+    @Provides
+    internal fun provideRadixConnectDiagnostics(components: RadixConnectComponents): RadixConnectDiagnostics =
+        components.connector
 }

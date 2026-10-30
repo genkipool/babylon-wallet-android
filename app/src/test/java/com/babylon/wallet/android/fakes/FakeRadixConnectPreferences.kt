@@ -1,26 +1,48 @@
 package com.babylon.wallet.android.fakes
 
-import io.mockk.coEvery
-import io.mockk.every
-import io.mockk.mockk
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import rdx.works.core.domain.RadixConnectTransport
-import rdx.works.core.preferences.PreferencesManager
+import rdx.works.core.domain.SavedIrohRelays
+import rdx.works.core.preferences.RadixConnectPreferences
 
 /**
- * A [PreferencesManager] whose Radix Connect settings are kept in memory.
+ * In-memory [RadixConnectPreferences].
  */
-class FakeRadixConnectPreferences {
+class FakeRadixConnectPreferences(
+    transport: RadixConnectTransport = RadixConnectTransport.DEFAULT,
+    irohRelays: SavedIrohRelays = SavedIrohRelays(),
+    irohCapableConnectionIds: Set<String> = emptySet()
+) : RadixConnectPreferences {
 
-    val transport = MutableStateFlow(RadixConnectTransport.DEFAULT)
-    val irohRelayUrl = MutableStateFlow<String?>(null)
+    val transportState = MutableStateFlow(transport)
+    val irohRelaysState = MutableStateFlow(irohRelays)
+    val irohCapableConnectionIdsState = MutableStateFlow(irohCapableConnectionIds)
 
-    val preferencesManager: PreferencesManager = mockk {
-        every { radixConnectTransport } returns transport
-        every { irohRelayUrl } returns this@FakeRadixConnectPreferences.irohRelayUrl
-        coEvery { setRadixConnectTransport(any()) } answers { transport.value = firstArg() }
-        coEvery { setIrohRelayUrl(any()) } answers {
-            this@FakeRadixConnectPreferences.irohRelayUrl.value = firstArg<String?>()?.trim()?.takeIf { it.isNotEmpty() }
-        }
+    override val transport: Flow<RadixConnectTransport> = transportState
+    override val irohRelays: Flow<SavedIrohRelays> = irohRelaysState
+    override val irohCapableConnectionIds: Flow<Set<String>> = irohCapableConnectionIdsState
+
+    override suspend fun setTransport(transport: RadixConnectTransport) {
+        transportState.value = transport
+    }
+
+    override suspend fun updateIrohRelays(transform: (SavedIrohRelays) -> SavedIrohRelays): SavedIrohRelays {
+        // Like the DataStore: nothing is stored when the transform throws.
+        val updated = transform(irohRelaysState.value)
+        irohRelaysState.value = updated
+        return updated
+    }
+
+    override suspend fun addIrohCapableConnectionId(connectionId: String) {
+        irohCapableConnectionIdsState.value = irohCapableConnectionIdsState.value + connectionId
+    }
+
+    override suspend fun removeIrohCapableConnectionId(connectionId: String) {
+        irohCapableConnectionIdsState.value = irohCapableConnectionIdsState.value - connectionId
+    }
+
+    override suspend fun clearIrohCapableConnectionIds() {
+        irohCapableConnectionIdsState.value = emptySet()
     }
 }

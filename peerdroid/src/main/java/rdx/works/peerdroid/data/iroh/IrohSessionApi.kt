@@ -2,6 +2,7 @@ package rdx.works.peerdroid.data.iroh
 
 import com.radixdlt.sargon.RadixConnectPassword
 import rdx.works.peerdroid.data.runCatchingCancellable
+import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
 import timber.log.Timber
 
@@ -51,6 +52,11 @@ internal interface IrohSessionHandle {
      * The current connection status, without taking any event.
      */
     fun status(): IrohConnectionStatus
+
+    /**
+     * A connectivity snapshot (no secrets), for logs and diagnostics.
+     */
+    fun diagnostics(): IrohSessionDiagnostics
 
     /**
      * Sends [message] and waits until the peer confirmed it.

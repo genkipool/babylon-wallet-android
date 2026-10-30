@@ -1,0 +1,113 @@
+package com.babylon.wallet.core.preferences
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import rdx.works.core.domain.IrohRelay
+import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.core.domain.SavedIrohRelays
+import rdx.works.core.preferences.RadixConnectPreferencesImpl
+
+class RadixConnectPreferencesImplTest {
+
+    @get:Rule
+    val temporaryFolder = TemporaryFolder()
+
+    private lateinit var scope: CoroutineScope
+    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var sut: RadixConnectPreferencesImpl
+
+    @Before
+    fun setUp() {
+        scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        dataStore = PreferenceDataStoreFactory.create(
+            scope = scope,
+            produceFile = { temporaryFolder.newFile("test.preferences_pb") }
+        )
+        sut = RadixConnectPreferencesImpl(dataStore)
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+    }
+
+    @Test
+    fun `nothing stored means the automatic transport and the default relay`() = runBlocking {
+        assertEquals(RadixConnectTransport.AUTOMATIC, sut.transport.first())
+        assertEquals(SavedIrohRelays(), sut.irohRelays.first())
+        assertTrue(sut.irohCapableConnectionIds.first().isEmpty())
+    }
+
+    @Test
+    fun `the transport is stored`() = runBlocking {
+        sut.setTransport(RadixConnectTransport.IROH)
+
+        assertEquals(RadixConnectTransport.IROH, sut.transport.first())
+    }
+
+    @Test
+    fun `the both-transports value of development builds is read as automatic`() = runBlocking {
+        dataStore.edit { it[RadixConnectPreferencesImpl.KEY_TRANSPORT] = "webrtc_and_iroh" }
+
+        assertEquals(RadixConnectTransport.AUTOMATIC, sut.transport.first())
+    }
+
+    @Test
+    fun `the single relay of development builds becomes the current relay`() = runBlocking {
+        dataStore.edit { it[RadixConnectPreferencesImpl.KEY_LEGACY_IROH_RELAY_URL] = " https://relay.example.com " }
+
+        assertEquals(SavedIrohRelays(current = IrohRelay("https://relay.example.com")), sut.irohRelays.first())
+    }
+
+    @Test
+    fun `the first update moves the single relay of development builds to the relays`() = runBlocking {
+        dataStore.edit { it[RadixConnectPreferencesImpl.KEY_LEGACY_IROH_RELAY_URL] = "https://relay.example.com" }
+
+        val updated = sut.updateIrohRelays { it.copy(others = it.others + IrohRelay("https://other.example.com")) }
+
+        val expected = SavedIrohRelays(
+            current = IrohRelay("https://relay.example.com"),
+            others = listOf(IrohRelay("https://other.example.com"))
+        )
+        assertEquals(expected, updated)
+        assertEquals(expected, sut.irohRelays.first())
+        assertNull(dataStore.data.first()[RadixConnectPreferencesImpl.KEY_LEGACY_IROH_RELAY_URL])
+    }
+
+    @Test
+    fun `unreadable relays fall back to the default relay`() = runBlocking {
+        dataStore.edit { it[RadixConnectPreferencesImpl.KEY_IROH_RELAYS] = "{not json" }
+
+        assertEquals(SavedIrohRelays(), sut.irohRelays.first())
+    }
+
+    @Test
+    fun `links supporting iroh are remembered and forgotten`() = runBlocking {
+        sut.addIrohCapableConnectionId("a")
+        sut.addIrohCapableConnectionId("b")
+        sut.addIrohCapableConnectionId("a")
+        assertEquals(setOf("a", "b"), sut.irohCapableConnectionIds.first())
+
+        sut.removeIrohCapableConnectionId("a")
+        assertEquals(setOf("b"), sut.irohCapableConnectionIds.first())
+
+        sut.clearIrohCapableConnectionIds()
+        assertTrue(sut.irohCapableConnectionIds.first().isEmpty())
+    }
+}

@@ -5,6 +5,7 @@ import com.radixdlt.connect.iroh.IrohConnectionState
 import com.radixdlt.connect.iroh.IrohException
 import com.radixdlt.connect.iroh.IrohLogLevel
 import com.radixdlt.connect.iroh.IrohLogSink
+import com.radixdlt.connect.iroh.IrohPathKind
 import com.radixdlt.connect.iroh.IrohRole
 import com.radixdlt.connect.iroh.IrohSession
 import com.radixdlt.connect.iroh.IrohSessionConfig
@@ -16,6 +17,8 @@ import com.radixdlt.connect.iroh.irohValidateRelayUrl
 import com.radixdlt.sargon.RadixConnectPassword
 import com.radixdlt.sargon.extensions.bytes
 import rdx.works.peerdroid.BuildConfig
+import rdx.works.peerdroid.domain.IrohPath
+import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
 import timber.log.Timber
 
@@ -90,6 +93,24 @@ private class NativeIrohSessionHandle(
     }
 
     override fun status(): IrohConnectionStatus = session.state().toIrohConnectionStatus()
+
+    override fun diagnostics(): IrohSessionDiagnostics = session.diagnostics().let { diagnostics ->
+        IrohSessionDiagnostics(
+            relayUrl = diagnostics.relayUrl,
+            isRelayConnected = diagnostics.relayConnected,
+            relayError = diagnostics.relayError,
+            path = when (diagnostics.path) {
+                IrohPathKind.DIRECT -> IrohPath.DIRECT
+                IrohPathKind.RELAY -> IrohPath.RELAY
+                null -> null
+            },
+            rttMs = diagnostics.rttMs?.toLong(),
+            failedAttempts = diagnostics.failedAttempts.toInt(),
+            lastError = diagnostics.lastError,
+            connectedForMs = diagnostics.connectedForMs?.toLong(),
+            summary = diagnostics.summary
+        )
+    }
 
     override suspend fun send(message: String) {
         try {

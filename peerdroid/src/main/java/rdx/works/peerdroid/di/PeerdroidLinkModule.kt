@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import rdx.works.peerdroid.data.CompositePeerdroidLink
 import rdx.works.peerdroid.data.PeerdroidLink
 import rdx.works.peerdroid.data.PeerdroidLinkImpl
+import rdx.works.peerdroid.data.PeerdroidTransport
 import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import rdx.works.peerdroid.data.iroh.IrohPeerdroidLink
 
@@ -57,8 +58,10 @@ object PeerdroidLinkModule {
         @IrohTransport irohLink: dagger.Lazy<PeerdroidLink>,
         settings: RadixConnectTransportSettings
     ): PeerdroidLink = CompositePeerdroidLink(
-        webRtcLink = lazy { webRtcLink.get() },
-        irohLink = lazy { irohLink.get() },
+        links = mapOf(
+            PeerdroidTransport.WEBRTC to lazy { webRtcLink.get() },
+            PeerdroidTransport.IROH to lazy { irohLink.get() }
+        ),
         settings = settings
     )
 }

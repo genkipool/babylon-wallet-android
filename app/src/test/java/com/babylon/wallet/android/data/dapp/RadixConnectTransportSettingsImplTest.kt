@@ -5,39 +5,49 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import rdx.works.core.domain.IrohRelay
 import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.core.domain.SavedIrohRelays
+import rdx.works.peerdroid.domain.ConnectionIdHolder
 
 class RadixConnectTransportSettingsImplTest {
 
     private val preferences = FakeRadixConnectPreferences()
-    private val preferencesManager = preferences.preferencesManager
+    private val sut = RadixConnectTransportSettingsImpl(preferences)
 
     @Test
-    fun `the default transport is WebRTC with the default relay`() = runTest {
-        val sut = RadixConnectTransportSettingsImpl(preferencesManager, areExperimentalFeaturesEnabled = true)
-
-        assertEquals(RadixConnectTransport.WEBRTC, sut.transport.first())
+    fun `by default the automatic transport and the default relay are used`() = runTest {
+        assertEquals(RadixConnectTransport.AUTOMATIC, sut.transport.first())
         assertNull(sut.irohRelayUrl.first())
     }
 
     @Test
-    fun `with experimental features the stored settings are used`() = runTest {
-        preferencesManager.setRadixConnectTransport(RadixConnectTransport.WEBRTC_AND_IROH)
-        preferencesManager.setIrohRelayUrl("https://relay.example.com")
-        val sut = RadixConnectTransportSettingsImpl(preferencesManager, areExperimentalFeaturesEnabled = true)
+    fun `the selected transport is used, in every build`() = runTest {
+        preferences.setTransport(RadixConnectTransport.IROH)
 
-        assertEquals(RadixConnectTransport.WEBRTC_AND_IROH, sut.transport.first())
+        assertEquals(RadixConnectTransport.IROH, sut.transport.first())
+    }
+
+    @Test
+    fun `the current relay server is used`() = runTest {
+        preferences.irohRelaysState.value = SavedIrohRelays(
+            current = IrohRelay("https://relay.example.com"),
+            others = listOf(IrohRelay("https://other.example.com"))
+        )
+
         assertEquals("https://relay.example.com", sut.irohRelayUrl.first())
     }
 
     @Test
-    fun `without experimental features the stored settings are ignored`() = runTest {
-        preferencesManager.setRadixConnectTransport(RadixConnectTransport.IROH)
-        preferencesManager.setIrohRelayUrl("https://relay.example.com")
-        val sut = RadixConnectTransportSettingsImpl(preferencesManager, areExperimentalFeaturesEnabled = false)
+    fun `iroh support is remembered and forgotten per link`() = runTest {
+        val connectionId = ConnectionIdHolder(id = "abcdef0123456789")
 
-        assertEquals(RadixConnectTransport.WEBRTC, sut.transport.first())
-        assertNull(sut.irohRelayUrl.first())
+        sut.rememberIrohSupport(connectionId)
+        assertEquals(setOf("abcdef0123456789"), sut.irohCapableConnectionIds.first())
+
+        sut.forgetLink(connectionId)
+        assertTrue(sut.irohCapableConnectionIds.first().isEmpty())
     }
 }

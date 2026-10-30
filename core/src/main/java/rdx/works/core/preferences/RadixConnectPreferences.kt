@@ -1,0 +1,120 @@
+package rdx.works.core.preferences
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.serialization.json.Json
+import rdx.works.core.di.NonEncryptedPreferences
+import rdx.works.core.domain.IrohRelay
+import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.core.domain.SavedIrohRelays
+import javax.inject.Inject
+
+/**
+ * The stored Radix Connect settings. Plain storage: the rules (validation, the built-in default relay...) live in the
+ * callers.
+ */
+interface RadixConnectPreferences {
+
+    val transport: Flow<RadixConnectTransport>
+
+    val irohRelays: Flow<SavedIrohRelays>
+
+    /**
+     * The connection ids (`ConnectionIdHolder`, the hash of each link's password, which the signaling server sees
+     * too) of the links known to support iroh.
+     */
+    val irohCapableConnectionIds: Flow<Set<String>>
+
+    suspend fun setTransport(transport: RadixConnectTransport)
+
+    /**
+     * Atomically replaces the relays with the result of [transform] and returns it.
+     */
+    suspend fun updateIrohRelays(transform: (SavedIrohRelays) -> SavedIrohRelays): SavedIrohRelays
+
+    suspend fun addIrohCapableConnectionId(connectionId: String)
+
+    suspend fun removeIrohCapableConnectionId(connectionId: String)
+
+    suspend fun clearIrohCapableConnectionIds()
+}
+
+class RadixConnectPreferencesImpl @Inject constructor(
+    @NonEncryptedPreferences private val dataStore: DataStore<Preferences>
+) : RadixConnectPreferences {
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override val transport: Flow<RadixConnectTransport> = dataStore.data
+        .map { preferences -> RadixConnectTransport.fromLiteral(preferences[KEY_TRANSPORT]) }
+        .distinctUntilChanged()
+
+    override val irohRelays: Flow<SavedIrohRelays> = dataStore.data
+        .map { preferences -> preferences.irohRelays() }
+        .distinctUntilChanged()
+
+    override val irohCapableConnectionIds: Flow<Set<String>> = dataStore.data
+        .map { preferences -> preferences[KEY_IROH_CAPABLE_CONNECTION_IDS].orEmpty() }
+        .distinctUntilChanged()
+
+    override suspend fun setTransport(transport: RadixConnectTransport) {
+        dataStore.edit { preferences -> preferences[KEY_TRANSPORT] = transport.toLiteral() }
+    }
+
+    override suspend fun updateIrohRelays(transform: (SavedIrohRelays) -> SavedIrohRelays): SavedIrohRelays {
+        var updated = SavedIrohRelays()
+        dataStore.edit { preferences ->
+            updated = transform(preferences.irohRelays())
+            preferences[KEY_IROH_RELAYS] = json.encodeToString(SavedIrohRelays.serializer(), updated)
+            // Migrated into the relays above.
+            preferences.remove(KEY_LEGACY_IROH_RELAY_URL)
+        }
+        return updated
+    }
+
+    override suspend fun addIrohCapableConnectionId(connectionId: String) {
+        dataStore.edit { preferences -> preferences.updateIrohCapableConnectionIds { it + connectionId } }
+    }
+
+    override suspend fun removeIrohCapableConnectionId(connectionId: String) {
+        dataStore.edit { preferences -> preferences.updateIrohCapableConnectionIds { it - connectionId } }
+    }
+
+    override suspend fun clearIrohCapableConnectionIds() {
+        dataStore.edit { preferences -> preferences.remove(KEY_IROH_CAPABLE_CONNECTION_IDS) }
+    }
+
+    // Development builds stored a single custom relay URL: it becomes the current relay.
+    private fun Preferences.irohRelays(): SavedIrohRelays {
+        val stored = this[KEY_IROH_RELAYS] ?: return SavedIrohRelays(
+            current = this[KEY_LEGACY_IROH_RELAY_URL]?.trim()?.takeIf { it.isNotEmpty() }?.let { IrohRelay(url = it) }
+        )
+        // Unreadable (corrupted) relays fall back to the default relay rather than break Radix Connect.
+        return runCatching { json.decodeFromString(SavedIrohRelays.serializer(), stored) }.getOrElse { SavedIrohRelays() }
+    }
+
+    private fun MutablePreferences.updateIrohCapableConnectionIds(transform: (Set<String>) -> Set<String>) {
+        val updated = transform(this[KEY_IROH_CAPABLE_CONNECTION_IDS].orEmpty())
+        if (updated.isEmpty()) {
+            remove(KEY_IROH_CAPABLE_CONNECTION_IDS)
+        } else {
+            this[KEY_IROH_CAPABLE_CONNECTION_IDS] = updated
+        }
+    }
+
+    companion object {
+        val KEY_TRANSPORT = stringPreferencesKey("radix_connect_transport")
+        val KEY_IROH_RELAYS = stringPreferencesKey("radix_connect_iroh_relays")
+        val KEY_IROH_CAPABLE_CONNECTION_IDS = stringSetPreferencesKey("radix_connect_iroh_capable_connection_ids")
+
+        // The single relay URL stored by development builds.
+        val KEY_LEGACY_IROH_RELAY_URL = stringPreferencesKey("iroh_relay_url")
+    }
+}

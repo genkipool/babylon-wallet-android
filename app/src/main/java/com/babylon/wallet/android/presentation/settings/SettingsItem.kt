@@ -6,11 +6,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.babylon.wallet.android.R
 import com.babylon.wallet.android.domain.model.SecurityProblem
+import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.titleRes
 import com.babylon.wallet.android.presentation.ui.composables.DSR
 import com.babylon.wallet.android.utils.Constants.RADIX_SUPPORT_TELEGRAM_URL
 import com.babylon.wallet.android.utils.Flavors
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentSetOf
+import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.core.domain.ThemeSelection
 
 sealed interface SettingsItem {
@@ -129,6 +131,7 @@ sealed interface SettingsItem {
         data object AssetsHiding : WalletPreferences
         data object Gateways : WalletPreferences
         data object SignalingServers : WalletPreferences
+        data class RadixConnect(val transport: RadixConnectTransport) : WalletPreferences
         data object RelayServices : WalletPreferences
         data object TokenPriceServices : WalletPreferences
         data class DeveloperMode(val enabled: Boolean) : WalletPreferences
@@ -143,6 +146,7 @@ sealed interface SettingsItem {
                 AddressBook -> stringResource(id = R.string.preferences_addressBook_title)
                 Gateways -> stringResource(id = R.string.preferences_gateways)
                 SignalingServers -> "Signaling Servers"
+                is RadixConnect -> stringResource(id = R.string.preferences_radixConnect_title)
                 RelayServices -> "Radix Connect Relay Services"
                 TokenPriceServices -> stringResource(id = R.string.preferences_tokenPriceServices_title)
                 is DeveloperMode -> stringResource(id = R.string.appSettings_developerMode_title)
@@ -161,6 +165,7 @@ sealed interface SettingsItem {
                 AddressBook -> stringResource(id = R.string.preferences_addressBook_subtitle)
                 Gateways -> null
                 SignalingServers -> "Manage signaling server and ICE profile options."
+                is RadixConnect -> stringResource(id = transport.titleRes())
                 RelayServices -> "Manage Radix Connect Relay services."
                 TokenPriceServices -> stringResource(id = R.string.preferences_tokenPriceServices_subtitle)
                 is DeveloperMode -> stringResource(id = R.string.appSettings_developerMode_subtitle)
@@ -182,6 +187,7 @@ sealed interface SettingsItem {
                 DepositGuarantees -> DSR.ic_filter_list
                 AddressBook -> DSR.ic_address_book
                 SignalingServers -> DSR.ic_sensors
+                is RadixConnect -> DSR.ic_radix_connect
                 RelayServices -> DSR.ic_sensors
                 TokenPriceServices -> DSR.ic_token_price_services
                 is DeveloperMode -> DSR.ic_developer_mode
@@ -197,10 +203,6 @@ sealed interface SettingsItem {
 
         data object LinkConnectionStatusIndicator : DebugSettingsItem
 
-        data object RadixConnectTransportSelection : DebugSettingsItem
-
-        data object IrohRelayServer : DebugSettingsItem
-
         data object InspectCloudBackups : DebugSettingsItem
 
         data object SecurityFactorSamples : DebugSettingsItem
@@ -212,8 +214,6 @@ sealed interface SettingsItem {
             return when (this) {
                 InspectProfile -> R.string.settings_debugSettings_inspectProfile
                 LinkConnectionStatusIndicator -> R.string.linkedConnectors_title
-                RadixConnectTransportSelection -> R.string.settings_debugSettings_radixConnectTransport
-                IrohRelayServer -> R.string.settings_debugSettings_irohRelayServer
                 InspectCloudBackups -> R.string.settings_debugSettings_inspectCloudBackups
                 SecurityFactorSamples -> R.string.settings_debugSettings_securityFactorSamples
                 ArculusTools -> R.string.settings_debugSettings_arculusTools
@@ -225,8 +225,6 @@ sealed interface SettingsItem {
             return when (this) {
                 InspectProfile -> com.babylon.wallet.android.designsystem.R.drawable.ic_personas
                 LinkConnectionStatusIndicator -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
-                RadixConnectTransportSelection -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
-                IrohRelayServer -> com.babylon.wallet.android.designsystem.R.drawable.ic_desktop_connection
                 InspectCloudBackups -> com.babylon.wallet.android.designsystem.R.drawable.ic_backup
                 SecurityFactorSamples -> com.babylon.wallet.android.designsystem.R.drawable.ic_security
                 ArculusTools -> com.babylon.wallet.android.designsystem.R.drawable.ic_security
@@ -237,8 +235,6 @@ sealed interface SettingsItem {
             fun values() = setOfNotNull(
                 InspectProfile,
                 LinkConnectionStatusIndicator,
-                RadixConnectTransportSelection,
-                IrohRelayServer,
                 InspectCloudBackups,
                 SecurityFactorSamples,
                 ArculusTools.takeIf { Flavors.isFullVersion() }

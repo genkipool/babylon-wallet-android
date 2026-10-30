@@ -50,7 +50,9 @@ import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionHolder
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.RemoteClientHolder
+import rdx.works.peerdroid.domain.TransportDiagnostics
 import rdx.works.peerdroid.domain.WebSocketHolder
+import rdx.works.peerdroid.domain.shortId
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 
@@ -74,6 +76,12 @@ interface PeerdroidConnector {
     suspend fun sendDataChannelMessageToRemoteClient(remoteConnectorId: String, message: String): Result<Unit>
 
     suspend fun sendDataChannelMessageToAllRemoteClients(message: String): Result<Unit>
+
+    /**
+     * A connectivity snapshot of the link [connectionId] on this transport (no secrets), or null when the transport
+     * does not provide one.
+     */
+    fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics? = null
 }
 
 internal class PeerdroidConnectorImpl(
@@ -100,6 +108,11 @@ internal class PeerdroidConnectorImpl(
     private val isAnyChannelConnected = MutableStateFlow(false)
 
     private val _peerConnectionStatus = MutableStateFlow(emptyMap<String, PeerConnectionStatus>())
+
+    // The last failure of each link, for the diagnostics.
+    private val lastErrors = ConcurrentHashMap<ConnectionIdHolder, String>()
+
+    private val logThrottle = LogThrottle()
 
     init {
         Timber.d("⚙️ init PeerdroidConnector")
@@ -138,14 +151,16 @@ internal class PeerdroidConnectorImpl(
                     listenMessagesJob = job,
                     p2pTransportProfile = p2pTransportProfile
                 )
-            }.onFailure {
-                Timber.e("⚙️ failed to establish a link connection with connectionId: $connectionId")
+            }.onFailure { error ->
+                recordFailure(connectionId, "could not connect to the signaling server: ${error.describe()}")
             }
         }
     }
 
     override suspend fun deleteConnector(connectionId: ConnectionIdHolder) {
         Timber.d("⚙️ \uD83D\uDDD1️ delete link connection with connectionId: ${connectionId.id}")
+        lastErrors.remove(connectionId)
+        logThrottle.forget(connectionId.id)
         withContext(ioDispatcher) {
             val webSocketHolder = mapOfWebSockets.remove(connectionId)
             webSocketHolder?.let {
@@ -212,7 +227,17 @@ internal class PeerdroidConnectorImpl(
             .onCompletion {
                 dataChannelObserver.value = null
             }
-    ).flowOn(ioDispatcher).shareIn(scope = applicationScope, started = SharingStarted.WhileSubscribed())
+    ).onEach { event ->
+        if (event is DataChannelWrapperEvent.Error) {
+            recordFailure(event.connectionIdHolder, "data channel error (invalid or unverified message)")
+        }
+    }.flowOn(ioDispatcher).shareIn(scope = applicationScope, started = SharingStarted.WhileSubscribed())
+
+    override fun diagnostics(connectionId: ConnectionIdHolder): TransportDiagnostics.WebRtc = TransportDiagnostics.WebRtc(
+        status = _peerConnectionStatus.value[connectionId.id],
+        lastError = lastErrors[connectionId],
+        signalingServer = mapOfWebSockets[connectionId]?.p2pTransportProfile?.signalingServer
+    )
 
     override suspend fun sendDataChannelMessageToRemoteClient(
         remoteConnectorId: String,
@@ -221,12 +246,16 @@ internal class PeerdroidConnectorImpl(
         return withContext(ioDispatcher) {
             val connectionIdHolder = ConnectionIdHolder(id = remoteConnectorId)
             if (mapOfDataChannels.contains(key = connectionIdHolder)) {
-                mapOfDataChannels[connectionIdHolder]
+                val result = mapOfDataChannels[connectionIdHolder]
                     ?.dataChannel
                     ?.sendMessage(message)
                     ?: Result.failure(MessageNotSentException("failed to send message to CE because data channel doesn't exist"))
+                result.onFailure { error ->
+                    // The size only: never the contents.
+                    recordFailure(connectionIdHolder, "failed to send a message (${message.length} chars): ${error.describe()}")
+                }
             } else {
-                Timber.e("📯 failed to send message to CE: $connectionIdHolder because its data channel is closed❗")
+                recordFailure(connectionIdHolder, "failed to send a message (${message.length} chars): no open data channel")
                 Result.failure(MessageNotSentException("failed to send message to CE"))
             }
         }
@@ -287,6 +316,7 @@ internal class PeerdroidConnectorImpl(
                                     remoteClientHolder = remoteClientHolder
                                 )
                                 if (isSuccess.not()) {
+                                    recordFailure(connectionId, "could not answer the offer of the connector extension")
                                     terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
                                     return@collect
                                 }
@@ -301,7 +331,7 @@ internal class PeerdroidConnectorImpl(
 
                         is Confirmation -> {}
                         is Error -> {
-                            Timber.d("⚙️ \uD83D\uDCE1 error ❗ ⬇")
+                            recordFailure(connectionId, "signaling server error: ${signalingServerMessage.javaClass.simpleName}")
                         }
                     }
                 }
@@ -362,20 +392,20 @@ internal class PeerdroidConnectorImpl(
                     }
 
                     is PeerConnectionEvent.Disconnected -> {
-                        Timber.d("⚙️ ⚡ peer connection disconnected for remote client: $remoteClientHolder \uD83D\uDD34")
+                        recordFailure(connectionId, "peer connection disconnected")
                         terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
                         isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
                         updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = false)
                     }
 
                     is PeerConnectionEvent.Failed -> {
-                        Timber.d("⚙️ ⚡ peer connection failed for remote client: $remoteClientHolder ❌")
+                        recordFailure(connectionId, "peer connection failed")
                         terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
                     }
                 }
             }
             .catch { exception ->
-                Timber.e("⚙️ ⚡ an exception occurred: ${exception.localizedMessage} ❗")
+                recordFailure(connectionId, "peer connection error: ${exception.describe()}")
                 terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
             }
             .cancellable()
@@ -503,6 +533,14 @@ internal class PeerdroidConnectorImpl(
             )
         }
     }
+
+    // Logged with the short connection id and the reason, collapsed when repeated, and kept for the diagnostics.
+    private fun recordFailure(connectionId: ConnectionIdHolder, reason: String) {
+        lastErrors[connectionId] = reason
+        logThrottle.log(connectionId.id, "⚙️ ${connectionId.shortId} WebRTC: $reason") { line -> Timber.w(line) }
+    }
+
+    private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
 
     private fun updatePeerConnectionStatus(
         connectionId: ConnectionIdHolder,

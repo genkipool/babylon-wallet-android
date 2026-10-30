@@ -2,8 +2,8 @@ package rdx.works.peerdroid.data
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.async
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
@@ -26,6 +26,7 @@ import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.DataChannelWrapperEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
+import rdx.works.peerdroid.domain.TransportDiagnostics
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CompositePeerdroidConnectorTest {
@@ -39,23 +40,50 @@ class CompositePeerdroidConnectorTest {
     private val idA = ConnectionIdHolder(passwordA).id
     private val idB = ConnectionIdHolder(passwordB).id
 
-    private fun TestScope.composite(transport: RadixConnectTransport): CompositePeerdroidConnector {
+    private fun TestScope.composite(
+        transport: RadixConnectTransport,
+        irohCapable: Set<String> = emptySet()
+    ): CompositePeerdroidConnector {
         settings.transportState.value = transport
+        settings.irohCapableState.value = irohCapable
         return CompositePeerdroidConnector(
-            webRtcConnector = webRtc,
-            irohConnector = iroh,
+            connectors = mapOf(PeerdroidTransport.WEBRTC to webRtc, PeerdroidTransport.IROH to iroh),
             settings = settings,
             applicationScope = backgroundScope,
             ioDispatcher = UnconfinedTestDispatcher(testScheduler)
         )
     }
 
+    // ---- which transports connect
+
     @Test
-    fun `by default only WebRTC is used`() = runTest {
+    fun `by default links are connected over WebRTC until they are known to support iroh`() = runTest {
         val sut = composite(RadixConnectTransport.DEFAULT)
+
+        assertTrue(sut.connectToConnectorExtension(transportProfile, passwordA).isSuccess)
+
+        assertEquals(listOf(idA), webRtc.connectedIds)
+        assertTrue(iroh.connectedIds.isEmpty())
+    }
+
+    @Test
+    fun `in automatic mode the links known to support iroh are connected over iroh too`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+
+        assertEquals(listOf(idA, idB), webRtc.connectedIds)
+        assertEquals(listOf(idA), iroh.connectedIds)
+    }
+
+    @Test
+    fun `in WebRTC mode only WebRTC is used`() = runTest {
+        val sut = composite(RadixConnectTransport.WEBRTC, irohCapable = setOf(idA))
 
         sut.connectToConnectorExtension(transportProfile, passwordA)
         webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
         val result = sut.sendDataChannelMessageToRemoteClient(idA, "message")
 
         assertTrue(result.isSuccess)
@@ -80,31 +108,69 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `with both transports a link is connected on both and succeeds if any connects`() = runTest {
+    fun `connecting succeeds if any transport connects`() = runTest {
         webRtc.connectResult = Result.failure(IllegalStateException("signaling server unreachable"))
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
 
-        val result = sut.connectToConnectorExtension(transportProfile, passwordA)
-
-        assertTrue(result.isSuccess)
-        assertEquals(listOf(idA), webRtc.connectedIds)
-        assertEquals(listOf(idA), iroh.connectedIds)
+        assertTrue(sut.connectToConnectorExtension(transportProfile, passwordA).isSuccess)
     }
 
     @Test
     fun `connecting fails when every transport fails`() = runTest {
         webRtc.connectResult = Result.failure(IllegalStateException("webrtc"))
         iroh.connectResult = Result.failure(IllegalStateException("iroh"))
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
 
-        val result = sut.connectToConnectorExtension(transportProfile, passwordA)
+        assertTrue(sut.connectToConnectorExtension(transportProfile, passwordA).isFailure)
+    }
 
-        assertTrue(result.isFailure)
+    // ---- learning and forgetting iroh support
+
+    @Test
+    fun `a link learned to support iroh is connected over iroh as well`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        settings.rememberIrohSupport(ConnectionIdHolder(passwordA))
+        runCurrent()
+
+        assertEquals(listOf(idA), iroh.connectedIds)
+        assertEquals(listOf(idA), webRtc.connectedIds)
     }
 
     @Test
-    fun `statuses of both transports are merged per connector`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+    fun `a link whose iroh session connects is remembered as supporting iroh`() = runTest {
+        composite(RadixConnectTransport.IROH)
+
+        iroh.setStatus(idA, PeerConnectionStatus.CLOSED)
+        runCurrent()
+        assertTrue(settings.remembered.isEmpty())
+
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        runCurrent()
+        assertEquals(listOf(idA), settings.remembered)
+    }
+
+    @Test
+    fun `deleting a link removes it from every transport and forgets it`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.deleteConnector(ConnectionIdHolder(passwordA))
+        runCurrent()
+
+        assertEquals(listOf(idA), webRtc.deletedIds)
+        assertEquals(listOf(idA), iroh.deletedIds)
+        assertEquals(listOf(idA), settings.forgotten)
+        assertTrue(webRtc.connectedIds.isEmpty())
+        assertTrue(iroh.connectedIds.isEmpty())
+    }
+
+    // ---- status
+
+    @Test
+    fun `statuses of the transports are merged per connector`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA, idB))
 
         webRtc.statuses.value = mapOf(idA to PeerConnectionStatus.CLOSED, idB to PeerConnectionStatus.CONNECTING)
         iroh.statuses.value = mapOf(idA to PeerConnectionStatus.OPEN, idB to PeerConnectionStatus.CLOSED)
@@ -118,17 +184,19 @@ class CompositePeerdroidConnectorTest {
     @Test
     fun `merging statuses prefers open, then connecting, then closed`() {
         val merged = CompositePeerdroidConnector.mergeStatuses(
-            first = mapOf(
-                "open-closed" to PeerConnectionStatus.OPEN,
-                "connecting-closed" to PeerConnectionStatus.CONNECTING,
-                "closed-closed" to PeerConnectionStatus.CLOSED,
-                "only-first" to PeerConnectionStatus.CONNECTING
-            ),
-            second = mapOf(
-                "open-closed" to PeerConnectionStatus.CLOSED,
-                "connecting-closed" to PeerConnectionStatus.CLOSED,
-                "closed-closed" to PeerConnectionStatus.CLOSED,
-                "only-second" to PeerConnectionStatus.OPEN
+            listOf(
+                mapOf(
+                    "open-closed" to PeerConnectionStatus.OPEN,
+                    "connecting-closed" to PeerConnectionStatus.CONNECTING,
+                    "closed-closed" to PeerConnectionStatus.CLOSED,
+                    "only-first" to PeerConnectionStatus.CONNECTING
+                ),
+                mapOf(
+                    "open-closed" to PeerConnectionStatus.CLOSED,
+                    "connecting-closed" to PeerConnectionStatus.CLOSED,
+                    "closed-closed" to PeerConnectionStatus.CLOSED,
+                    "only-second" to PeerConnectionStatus.OPEN
+                )
             )
         )
 
@@ -145,7 +213,7 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `a disabled transport does not contribute to the status`() = runTest {
+    fun `a transport a link does not use does not contribute to its status`() = runTest {
         val sut = composite(RadixConnectTransport.WEBRTC)
         sut.connectToConnectorExtension(transportProfile, passwordA)
 
@@ -157,8 +225,8 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `any channel is connected when one of the enabled transports is`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+    fun `any channel is connected when one of the used transports is`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         assertFalse(sut.anyChannelConnected.first())
 
         iroh.connected.value = true
@@ -170,8 +238,8 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `incoming messages of both transports are merged`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+    fun `incoming messages of all transports are merged`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idB))
         val received = mutableListOf<DataChannelWrapperEvent>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
             sut.dataChannelMessagesFromRemoteClients.toList(received)
@@ -187,9 +255,11 @@ class CompositePeerdroidConnectorTest {
         assertEquals(listOf(fromWebRtc, fromIroh), received)
     }
 
+    // ---- sending
+
     @Test
-    fun `with both transports a message goes over iroh when its session is open`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+    fun `a message goes over iroh when the iroh session of a link supporting it is open`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
         iroh.setStatus(idA, PeerConnectionStatus.OPEN)
 
@@ -201,8 +271,8 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `with both transports a message goes over WebRTC when the iroh session is not open`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+    fun `a message goes over WebRTC when the iroh session is not open`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
         iroh.setStatus(idA, PeerConnectionStatus.CLOSED)
 
@@ -214,8 +284,21 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `a message to a link not known to support iroh never goes over iroh`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC)
+        // Even when WebRTC did not send it and iroh would.
+        webRtc.sendResult = { Result.failure(MessageNotSentException("not connected")) }
+        iroh.sendResult = { Result.success(Unit) }
+
+        val result = sut.sendDataChannelMessageToRemoteClient(idA, "message")
+
+        assertTrue(result.exceptionOrNull() is MessageNotSentException)
+        assertTrue(iroh.sentMessages.isEmpty())
+    }
+
+    @Test
     fun `a message not sent by the preferred transport falls back to the other one`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         iroh.setStatus(idA, PeerConnectionStatus.OPEN)
         // The iroh connection dropped right before sending: nothing was sent.
         iroh.sendResult = { Result.failure(MessageNotSentException("not connected")) }
@@ -229,7 +312,7 @@ class CompositePeerdroidConnectorTest {
 
     @Test
     fun `a message that may have been delivered is never sent again over the other transport`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         iroh.setStatus(idA, PeerConnectionStatus.OPEN)
         webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
         var irohAttempts = 0
@@ -249,7 +332,7 @@ class CompositePeerdroidConnectorTest {
     fun `a message is sent once to every connected connector`() = runTest {
         val passwordC = password(seed = 3)
         val idC = ConnectionIdHolder(passwordC).id
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA, idB, idC))
         webRtc.statuses.value = mapOf(
             idA to PeerConnectionStatus.OPEN,
             idB to PeerConnectionStatus.OPEN,
@@ -271,29 +354,63 @@ class CompositePeerdroidConnectorTest {
 
     @Test
     fun `sending to all connectors fails when none is connected`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC_AND_IROH)
+        val sut = composite(RadixConnectTransport.AUTOMATIC)
 
         val result = sut.sendDataChannelMessageToAllRemoteClients("message")
 
         assertTrue(result.exceptionOrNull() is MessageNotSentException)
     }
 
+    // ---- diagnostics
+
     @Test
-    fun `enabling iroh connects every requested link over iroh`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC)
+    fun `diagnostics list every link with the transports it uses`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         sut.connectToConnectorExtension(transportProfile, passwordA)
         sut.connectToConnectorExtension(transportProfile, passwordB)
+        webRtc.setStatus(idA, PeerConnectionStatus.CLOSED)
+        iroh.setStatus(idA, PeerConnectionStatus.OPEN)
+        webRtc.setStatus(idB, PeerConnectionStatus.OPEN)
+        webRtc.diagnosticsOf = { id ->
+            TransportDiagnostics.WebRtc(status = webRtc.statuses.value[id.id], lastError = null, signalingServer = "wss://ss")
+        }
+        iroh.diagnosticsOf = { id ->
+            TransportDiagnostics.Iroh(status = iroh.statuses.value[id.id], lastError = "dial: timed out", session = null)
+        }
 
-        settings.transportState.value = RadixConnectTransport.WEBRTC_AND_IROH
-        runCurrent()
+        val diagnostics = sut.linkDiagnostics().associateBy { it.connectionId }
 
-        assertEquals(listOf(idA, idB), iroh.connectedIds)
-        assertTrue(webRtc.deletedIds.isEmpty())
-        assertEquals(listOf(idA, idB), webRtc.connectedIds)
+        val linkA = diagnostics.getValue(idA)
+        assertEquals(PeerConnectionStatus.OPEN, linkA.status)
+        // iroh first (preferred), then WebRTC
+        assertEquals(
+            listOf(
+                TransportDiagnostics.Iroh(status = PeerConnectionStatus.OPEN, lastError = "dial: timed out", session = null),
+                TransportDiagnostics.WebRtc(status = PeerConnectionStatus.CLOSED, lastError = null, signalingServer = "wss://ss")
+            ),
+            linkA.transports
+        )
+        // B is not known to support iroh: WebRTC only
+        assertEquals(
+            listOf(TransportDiagnostics.WebRtc(status = PeerConnectionStatus.OPEN, lastError = null, signalingServer = "wss://ss")),
+            diagnostics.getValue(idB).transports
+        )
     }
 
     @Test
-    fun `switching from WebRTC to iroh shuts WebRTC down and connects the links over iroh`() = runTest {
+    fun `deleted links are not in the diagnostics`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.deleteConnector(ConnectionIdHolder(passwordA))
+
+        assertTrue(sut.linkDiagnostics().isEmpty())
+    }
+
+    // ---- policy changes
+
+    @Test
+    fun `switching from WebRTC to iroh removes the links from WebRTC and connects them over iroh`() = runTest {
         val sut = composite(RadixConnectTransport.WEBRTC)
         sut.connectToConnectorExtension(transportProfile, passwordA)
 
@@ -314,6 +431,20 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `switching to automatic keeps WebRTC and adds iroh for the links supporting it`() = runTest {
+        val sut = composite(RadixConnectTransport.WEBRTC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+
+        settings.transportState.value = RadixConnectTransport.AUTOMATIC
+        runCurrent()
+
+        assertTrue(webRtc.deletedIds.isEmpty())
+        assertEquals(listOf(idA, idB), webRtc.connectedIds)
+        assertEquals(listOf(idA), iroh.connectedIds)
+    }
+
+    @Test
     fun `quick switches back and forth leave the final transport connected`() = runTest {
         val sut = composite(RadixConnectTransport.WEBRTC)
         sut.connectToConnectorExtension(transportProfile, passwordA)
@@ -327,7 +458,7 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `deleted links are not connected when a transport is enabled`() = runTest {
+    fun `deleted links are not connected when the policy changes`() = runTest {
         val sut = composite(RadixConnectTransport.WEBRTC)
         sut.connectToConnectorExtension(transportProfile, passwordA)
         sut.connectToConnectorExtension(transportProfile, passwordB)
@@ -336,10 +467,22 @@ class CompositePeerdroidConnectorTest {
         settings.transportState.value = RadixConnectTransport.IROH
         runCurrent()
 
-        // A by the delete (on both transports), then B because WebRTC was disabled.
+        // A by the delete (on every transport), then B because WebRTC was switched off.
         assertEquals(listOf(idA, idB), webRtc.deletedIds)
         assertEquals(listOf(idA), iroh.deletedIds)
         assertEquals(listOf(idB), iroh.connectedIds)
+    }
+
+    @Test
+    fun `terminated links are not connected when the policy changes`() = runTest {
+        val sut = composite(RadixConnectTransport.WEBRTC)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.terminateConnectionToConnectorExtension()
+        settings.transportState.value = RadixConnectTransport.IROH
+        runCurrent()
+
+        assertTrue(iroh.connectedIds.isEmpty())
     }
 
     @Test
@@ -359,7 +502,7 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `switching transports is not held up by a connection in progress`() = runTest {
+    fun `a policy change is not held up by a connection in progress`() = runTest {
         val sut = composite(RadixConnectTransport.WEBRTC)
         val signalingServer = CompletableDeferred<Unit>()
         webRtc.connectGate = signalingServer
@@ -379,25 +522,12 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
-    fun `terminated links are not connected when a transport is enabled`() = runTest {
-        val sut = composite(RadixConnectTransport.WEBRTC)
-        sut.connectToConnectorExtension(transportProfile, passwordA)
-
-        sut.terminateConnectionToConnectorExtension()
-        settings.transportState.value = RadixConnectTransport.IROH
-        runCurrent()
-
-        assertTrue(iroh.connectedIds.isEmpty())
-    }
-
-    @Test
-    fun `a link requested before the mode is known follows the stored mode`() = runTest {
+    fun `a link requested before the policy is known follows the stored settings`() = runTest {
         settings.transportState.value = RadixConnectTransport.IROH
         // An application scope that has not started collecting the settings yet.
         val notStartedScope = CoroutineScope(StandardTestDispatcher(testScheduler))
         val sut = CompositePeerdroidConnector(
-            webRtcConnector = webRtc,
-            irohConnector = iroh,
+            connectors = mapOf(PeerdroidTransport.WEBRTC to webRtc, PeerdroidTransport.IROH to iroh),
             settings = settings,
             applicationScope = notStartedScope,
             ioDispatcher = StandardTestDispatcher(testScheduler)

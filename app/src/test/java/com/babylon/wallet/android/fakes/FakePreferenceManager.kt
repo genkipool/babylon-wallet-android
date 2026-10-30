@@ -11,9 +11,7 @@ import com.radixdlt.sargon.extensions.forNetwork
 import com.radixdlt.sargon.extensions.id
 import com.radixdlt.sargon.samples.sample
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.core.domain.ThemeSelection
 import rdx.works.core.domain.cloudbackup.LastCloudBackupEvent
 import rdx.works.core.preferences.PreferencesManager
@@ -21,9 +19,6 @@ import rdx.works.core.sargon.changeGateway
 import java.time.Instant
 
 class FakePreferenceManager : PreferencesManager {
-
-    private val radixConnectTransportState = MutableStateFlow(RadixConnectTransport.DEFAULT)
-    private val irohRelayUrlState = MutableStateFlow<String?>(null)
 
     override val lastCloudBackupEvent: Flow<LastCloudBackupEvent?>
         get() = TODO("Not yet implemented")
@@ -49,10 +44,6 @@ class FakePreferenceManager : PreferencesManager {
         get() = TODO("Not yet implemented")
     override val themeSelection: Flow<ThemeSelection>
         get() = TODO("Not yet implemented")
-    override val radixConnectTransport: Flow<RadixConnectTransport>
-        get() = radixConnectTransportState
-    override val irohRelayUrl: Flow<String?>
-        get() = irohRelayUrlState
 
     override suspend fun updateLastCloudBackupEvent(lastCloudBackupEvent: LastCloudBackupEvent) {
         TODO("Not yet implemented")
@@ -137,14 +128,6 @@ class FakePreferenceManager : PreferencesManager {
 
     override suspend fun setThemeSelection(themeSelection: ThemeSelection) {
         TODO("Not yet implemented")
-    }
-
-    override suspend fun setRadixConnectTransport(transport: RadixConnectTransport) {
-        radixConnectTransportState.value = transport
-    }
-
-    override suspend fun setIrohRelayUrl(url: String?) {
-        irohRelayUrlState.value = url?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     override suspend fun clearShowRelinkConnectors() {
