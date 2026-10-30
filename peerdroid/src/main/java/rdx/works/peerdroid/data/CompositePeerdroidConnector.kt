@@ -197,6 +197,12 @@ internal class CompositePeerdroidConnector(
         connectors.values.forEach { connector -> connector.onAppForeground() }
     }
 
+    // Only iroh acts on it: WebRTC keeps its connections as they are.
+    override fun onAppBackground() {
+        RadixConnectLog.i("🔀 app background: telling the transports (${requestedLinks.size} links)")
+        connectors.values.forEach { connector -> connector.onAppBackground() }
+    }
+
     override suspend fun linkDiagnostics(): List<LinkDiagnostics> {
         val policy = currentPolicy()
         val statuses = peerConnectionStatus.first()

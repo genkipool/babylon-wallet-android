@@ -62,7 +62,8 @@ class IrohPeerdroidConnectorTest {
             settings = settings,
             networkChangeMonitor = networkMonitor,
             applicationScope = backgroundScope,
-            ioDispatcher = ioDispatcher
+            ioDispatcher = ioDispatcher,
+            monotonicMillis = { testScheduler.currentTime }
         )
     }
 
@@ -604,7 +605,7 @@ class IrohPeerdroidConnectorTest {
 
         assertEquals(listOf(1, 1), factory.sessions.map { it.networkChangedCount })
         assertEquals(1, logs.linesWith("link=${idA.id.take(8)} checking the iroh connection: app foreground").size)
-        assertEquals("connection check (app foreground)", sut.recentEvents(idA).last().description)
+        assertTrue(sut.recentEvents(idA).any { it.description == "connection check (app foreground)" })
     }
 
     @Test
@@ -639,5 +640,160 @@ class IrohPeerdroidConnectorTest {
         sut.withSessionPaused(idA) { sut.withSessionPaused(idA) { Unit } }
 
         assertEquals(1, logs.linesWith("link=${idA.id.take(8)} is being linked 2 times at once").size)
+    }
+
+    // ---- the app in the background
+
+    private val grace = IrohBackgroundStop.BACKGROUND_GRACE.inWholeMilliseconds
+
+    @Test
+    fun `the sessions stop once the app has been in the background for the grace period`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        factory.sessions.forEach { it.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED)) }
+        runCurrent()
+
+        sut.onAppBackground()
+        advanceTimeBy(grace - 1)
+        assertEquals(2, factory.activeSessions().size)
+
+        advanceTimeBy(2)
+        assertTrue(factory.activeSessions().isEmpty())
+        assertEquals(mapOf(idA.id to PeerConnectionStatus.CLOSED, idB.id to PeerConnectionStatus.CLOSED), sut.peerConnectionStatus.first())
+        assertEquals(2, logs.linesWith("iroh session stopping (app in background)").size)
+        // Nothing is watched anymore: no network change reaches a session.
+        assertEquals(0, networkMonitor.changes.subscriptionCount.value)
+    }
+
+    @Test
+    fun `coming back within the grace period stops nothing`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+
+        sut.onAppBackground()
+        advanceTimeBy(grace / 2)
+        sut.onAppForeground()
+        advanceTimeBy(grace * 2)
+
+        assertEquals(1, factory.sessions.size)
+        assertFalse(factory.sessions.single().isShutDown)
+        assertTrue(logs.linesWith("iroh session stopping").isEmpty())
+    }
+
+    @Test
+    fun `coming back after the stop restarts the sessions and logs how long each link took to connect`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        sut.onAppBackground()
+        advanceTimeBy(grace + 1)
+        assertTrue(factory.activeSessions().isEmpty())
+
+        sut.onAppForeground()
+        runCurrent()
+        val restarted = factory.activeSessions().single()
+        assertEquals(idA, restarted.connectionId)
+        advanceTimeBy(350)
+        restarted.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        assertEquals(PeerConnectionStatus.OPEN, sut.peerConnectionStatus.first()[idA.id])
+        assertEquals(1, logs.linesWith("link=${idA.id.take(8)} iroh session started (app foreground)").size)
+        assertEquals(1, logs.linesWith("link=${idA.id.take(8)} iroh connected 350 ms after the app came to the foreground").size)
+    }
+
+    @Test
+    fun `a session kept through a short background reports that it is still connected after the check`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        sut.onAppBackground()
+        advanceTimeBy(1_000)
+        sut.onAppForeground()
+        advanceTimeBy(1_000)
+
+        assertEquals(1, factory.sessions.single().networkChangedCount)
+        assertEquals(1, logs.linesWith("iroh still connected 500 ms after the app came to the foreground").size)
+    }
+
+    @Test
+    fun `a link connected while the app is in the background starts when it comes back`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        sut.onAppBackground()
+        advanceTimeBy(grace + 1)
+
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        assertTrue(factory.activeSessions().isEmpty())
+
+        sut.onAppForeground()
+        runCurrent()
+        assertEquals(setOf(idA, idB), factory.activeSessions().map { it.connectionId }.toSet())
+    }
+
+    @Test
+    fun `a link deleted while the app is in the background does not start again`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        sut.onAppBackground()
+        advanceTimeBy(grace + 1)
+
+        sut.deleteConnector(idA)
+        sut.onAppForeground()
+        runCurrent()
+
+        assertTrue(factory.activeSessions().isEmpty())
+    }
+
+    @Test
+    fun `a message being sent delays the stop until it is confirmed`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        val confirmed = CompletableDeferred<Unit>()
+        session.sendGate = confirmed
+        val sending = async { sut.sendDataChannelMessageToRemoteClient(idA.id, "{}") }
+
+        sut.onAppBackground()
+        advanceTimeBy(grace + 3_000)
+        assertFalse(session.isShutDown)
+
+        confirmed.complete(Unit)
+        runCurrent()
+
+        assertTrue(sending.await().isSuccess)
+        assertTrue(session.isShutDown)
+        assertEquals(grace + 3_000, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a message waiting for the app delays the stop at most by the limit, and is still handed over`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        // Confirmed to the connector extension, while nobody listens.
+        sut.deliverReceivedMessage(idA, "{\"interactionId\":\"1\"}")
+
+        sut.onAppBackground()
+        advanceTimeBy(grace + IrohBackgroundStop.IN_FLIGHT_LIMIT.inWholeMilliseconds - 1)
+        assertFalse(factory.sessions.single().isShutDown)
+        advanceTimeBy(2)
+        assertTrue(factory.sessions.single().isShutDown)
+
+        collector = collectingJob(sut)
+        runCurrent()
+        assertEquals(listOf(DataChannelWrapperEvent.MessageFromRemoteConnectionId(idA, "{\"interactionId\":\"1\"}")), received)
     }
 }

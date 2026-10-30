@@ -70,6 +70,11 @@ interface PeerdroidClient {
      * since they may have died while the app was frozen in the background.
      */
     fun onAppForeground()
+
+    /**
+     * The app went to the background: the iroh sessions stop after a grace period, until [onAppForeground].
+     */
+    fun onAppBackground()
 }
 
 @Suppress("TooManyFunctions")
@@ -155,6 +160,10 @@ class PeerdroidClientImpl @Inject constructor(
 
     override fun onAppForeground() {
         peerdroidConnector.onAppForeground()
+    }
+
+    override fun onAppBackground() {
+        peerdroidConnector.onAppBackground()
     }
 
     private suspend fun parseIncomingMessage(

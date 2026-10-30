@@ -149,6 +149,12 @@ class FakePeerdroidConnector : PeerdroidConnector {
         appForegroundCount++
     }
 
+    var appBackgroundCount = 0
+
+    override fun onAppBackground() {
+        appBackgroundCount++
+    }
+
     override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = recentEventsOf(connectionId)
 }
 
@@ -171,6 +177,9 @@ internal class FakeIrohSession(
 
     // When set, shutting down waits for it (a slow close).
     var shutdownGate: CompletableDeferred<Unit>? = null
+
+    // When set, sending waits for it (the peer confirming slowly).
+    var sendGate: CompletableDeferred<Unit>? = null
 
     val isConnected: Boolean
         get() = currentStatus == IrohConnectionStatus.CONNECTED
@@ -213,6 +222,7 @@ internal class FakeIrohSession(
     )
 
     override suspend fun send(message: String) {
+        sendGate?.await()
         sendError?.let { throw it }
         if (isShutDown || !isConnected) throw MessageNotSentException("not connected")
         sentMessages += message

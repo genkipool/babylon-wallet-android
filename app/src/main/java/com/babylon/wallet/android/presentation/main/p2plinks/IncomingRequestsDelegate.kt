@@ -209,9 +209,10 @@ class IncomingRequestsDelegate @Inject constructor(
         observeAppLifecycleJob?.cancel()
         observeAppLifecycleJob = appLifecycleObserver.lifecycleEvents.onEach { event ->
             if (event == Lifecycle.Event.ON_START) {
-                // Whatever the reported state: an iroh connection may have died while the app was frozen, unnoticed
-                // until its idle timeout (30 s). WebRTC is unaffected.
-                Timber.tag(LOG_TAG).i("🤖 app in the foreground: checking the iroh connections")
+                // Whatever the reported state: the iroh sessions stopped in the background start again, and the ones
+                // kept may have died while the app was frozen, unnoticed until their idle timeout (30 s). WebRTC is
+                // unaffected.
+                Timber.tag(LOG_TAG).i("🤖 app in the foreground: restarting or checking the iroh connections")
                 peerdroidClient.onAppForeground()
             }
             val isConnected = peerdroidClient.hasAtLeastOneConnection.firstOrNull() ?: false
@@ -224,10 +225,12 @@ class IncomingRequestsDelegate @Inject constructor(
                     observeP2PLinks()
                 }
 
-                // The connections are kept in the background: iroh and WebRTC keep reconnecting on their own.
-                Lifecycle.Event.ON_STOP -> Timber.tag(LOG_TAG).i(
-                    "🤖 app in the background: connections kept (connected: $isConnected)"
-                )
+                // Requests cannot be approved in the background: the iroh sessions stop after a grace period (no dialing,
+                // no keep-alives) and start again on the foreground. WebRTC keeps its connections.
+                Lifecycle.Event.ON_STOP -> {
+                    Timber.tag(LOG_TAG).i("🤖 app in the background (connected: $isConnected): iroh sessions stop after a grace period")
+                    peerdroidClient.onAppBackground()
+                }
 
                 else -> null
             }

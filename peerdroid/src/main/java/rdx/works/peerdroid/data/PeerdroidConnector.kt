@@ -93,6 +93,12 @@ interface PeerdroidConnector {
      * until a timeout: a transport that can check them quickly does so now. Returns at once.
      */
     fun onAppForeground() = Unit
+
+    /**
+     * The app went to the background, where requests cannot be approved: a transport may stop what costs battery
+     * there until [onAppForeground]. Returns at once.
+     */
+    fun onAppBackground() = Unit
 }
 
 internal class PeerdroidConnectorImpl(

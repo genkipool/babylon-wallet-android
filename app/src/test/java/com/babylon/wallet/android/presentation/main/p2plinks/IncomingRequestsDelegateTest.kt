@@ -100,13 +100,17 @@ class IncomingRequestsDelegateTest {
     }
 
     @Test
-    fun `going to the background checks nothing`() = runTest {
+    fun `going to the background asks for the iroh sessions to stop, and nothing else`() = runTest {
         startDelegate()
 
         lifecycleObserver.lifecycleEvents.emit(Lifecycle.Event.ON_STOP)
         runCurrent()
 
+        assertEquals(1, peerdroidClient.appBackgroundCount)
         assertEquals(0, peerdroidClient.appForegroundCount)
+        // WebRTC is left as it is: nothing is terminated or reconnected.
+        assertEquals(0, peerdroidClient.terminateCount)
+        assertEquals(1, peerdroidClient.connectCount)
     }
 
     private class FakePeerdroidClient : PeerdroidClient {
@@ -114,6 +118,7 @@ class IncomingRequestsDelegateTest {
         var connectCount = 0
         var terminateCount = 0
         var appForegroundCount = 0
+        var appBackgroundCount = 0
 
         override val hasAtLeastOneConnection: Flow<Boolean> = hasConnection
         override val openConnectionIds: Flow<Set<String>> = flowOf(emptySet())
@@ -136,6 +141,10 @@ class IncomingRequestsDelegateTest {
 
         override fun onAppForeground() {
             appForegroundCount++
+        }
+
+        override fun onAppBackground() {
+            appBackgroundCount++
         }
     }
 }

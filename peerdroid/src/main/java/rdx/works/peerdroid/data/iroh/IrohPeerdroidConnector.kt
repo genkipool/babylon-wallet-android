@@ -5,6 +5,7 @@ package rdx.works.peerdroid.data.iroh
 import com.radixdlt.sargon.P2pTransportProfile
 import com.radixdlt.sargon.RadixConnectPassword
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -80,6 +81,9 @@ internal interface IrohConnector : PeerdroidConnector {
  * [PeerdroidConnector] over iroh: one wallet session per linked connector extension, keyed like the WebRTC
  * connections by [ConnectionIdHolder] (the hash of the link's password).
  *
+ * - The sessions stop while the app is in the background (see [IrohBackgroundStop]) and start again when it comes
+ *   back, when the time it took each link to connect is logged.
+ *
  * - Connection states are reported as [PeerConnectionStatus.OPEN] when connected and [PeerConnectionStatus.CLOSED]
  *   otherwise. A wallet session stays "connecting" for as long as it keeps dialing a connector extension that is not
  *   running (WebRTC reports that case as closed or not at all), and consumers such as
@@ -95,7 +99,8 @@ internal class IrohPeerdroidConnector(
     private val settings: RadixConnectTransportSettings,
     private val networkChangeMonitor: NetworkChangeMonitor,
     private val applicationScope: CoroutineScope,
-    private val ioDispatcher: CoroutineDispatcher
+    private val ioDispatcher: CoroutineDispatcher,
+    private val monotonicMillis: () -> Long = { System.nanoTime() / NANOS_PER_MILLI }
 ) : IrohConnector {
 
     // Not a data class: it holds the password, which must never end up in a log through toString().
@@ -125,7 +130,14 @@ internal class IrohPeerdroidConnector(
         var session: Session? = null
         var pauseCount = 0
         var resumeRequest: ResumeRequest? = null
+
+        // Stopped (or kept from starting) while the app is in the background: started again when it comes back.
+        @Volatile
+        var isStoppedForBackground = false
     }
+
+    // A message confirmed to the connector extension already, to hand over to the app.
+    private class Delivery(val event: DataChannelWrapperEvent, val delivered: CompletableDeferred<Unit>)
 
     private sealed interface NextEvent {
         class Taken(val event: IrohEvent) : NextEvent
@@ -172,15 +184,31 @@ internal class IrohPeerdroidConnector(
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
 
-    // Messages taken by other sessions (linking), handed over in order by a single coroutine.
-    private val receivedElsewhere = Channel<DataChannelWrapperEvent>(Channel.UNLIMITED)
+    // Every message confirmed to a connector extension (by the regular sessions or the linking ones), handed over in
+    // order by a single coroutine. A message stays here when its session stops: it is never dropped.
+    private val deliveries = Channel<Delivery>(Channel.UNLIMITED)
+
+    private val inFlight = InFlightExchanges()
+
+    private val backgroundStop = IrohBackgroundStop(
+        applicationScope = applicationScope,
+        ioDispatcher = ioDispatcher,
+        inFlight = inFlight,
+        stopSessions = { stopForBackground() },
+        restartSessions = { restartAfterBackground() }
+    )
+
+    // When the app last came to the foreground, per link not connected over iroh since.
+    private val foregroundSince = ConcurrentHashMap<ConnectionIdHolder, Long>()
 
     init {
         applicationScope.launch(ioDispatcher) {
-            for (event in receivedElsewhere) {
+            for (delivery in deliveries) {
                 // Confirmed already: wait for a collector rather than drop it.
                 messages.subscriptionCount.first { count -> count > 0 }
-                messages.emit(event)
+                messages.emit(delivery.event)
+                delivery.delivered.complete(Unit)
+                inFlight.end()
             }
         }
     }
@@ -200,8 +228,10 @@ internal class IrohPeerdroidConnector(
                     Result.success(Unit)
                 }
 
-                link.pauseCount > 0 -> {
-                    RadixConnectLog.i("🧊 ${connectionId.logId} iroh session start deferred: the link is being linked")
+                link.pauseCount > 0 || backgroundStop.isStopped -> {
+                    val reason = if (link.pauseCount > 0) "the link is being linked" else "the app is in the background"
+                    RadixConnectLog.i("🧊 ${connectionId.logId} iroh session start deferred: $reason")
+                    if (backgroundStop.isStopped) link.isStoppedForBackground = true
                     link.resumeRequest = ResumeRequest(password = encryptionKey, generation = requestGeneration)
                     Result.success(Unit)
                 }
@@ -221,6 +251,7 @@ internal class IrohPeerdroidConnector(
         withContext(ioDispatcher) {
             val link = links[connectionId]
             lastErrors.remove(connectionId)
+            foregroundSince.remove(connectionId)
             logThrottle.forget(connectionId.id)
             logThrottle.forget(connectionId.id + NETWORK_LOG_KEY_SUFFIX)
             if (link == null) {
@@ -228,6 +259,7 @@ internal class IrohPeerdroidConnector(
             } else {
                 link.mutex.withLock {
                     link.resumeRequest = null
+                    link.isStoppedForBackground = false
                     link.session?.let { session ->
                         stopSession(link, session, reason = "the link is deleted or no longer uses iroh")
                     }
@@ -299,28 +331,88 @@ internal class IrohPeerdroidConnector(
 
     override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = events.recent(connectionId)
 
-    // The connection of a frozen process may be dead without the session knowing it until the QUIC idle timeout:
-    // like a network change, it makes every session check its connection at once and redial if it is dead.
+    // Restarts the sessions stopped in the background. A session kept running may be dead without knowing it until
+    // the QUIC idle timeout (the process was frozen): like a network change, it makes every session check its
+    // connection at once and redial if it is dead.
     override fun onAppForeground() {
+        val now = monotonicMillis()
+        links.forEach { (connectionId, link) ->
+            if (link.session != null || link.isStoppedForBackground) foregroundSince[connectionId] = now
+        }
+        backgroundStop.onAppForeground()
         if (sessions.isEmpty()) {
-            RadixConnectLog.d("🧊 app foreground: no iroh session to check")
+            RadixConnectLog.d("🧊 app foreground: no running iroh session to check")
             return
         }
         connectionCheckRequests.tryEmit(REASON_APP_FOREGROUND)
     }
 
+    override fun onAppBackground() {
+        backgroundStop.onAppBackground()
+    }
+
     override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
         // The size only: never the contents.
         RadixConnectLog.i("🧊 ${connectionId.logId} handing over a message (${message.length} chars) received while linking")
-        receivedElsewhere.trySend(
-            DataChannelWrapperEvent.MessageFromRemoteConnectionId(connectionIdHolder = connectionId, messageInJsonString = message)
-        )
+        enqueue(DataChannelWrapperEvent.MessageFromRemoteConnectionId(connectionIdHolder = connectionId, messageInJsonString = message))
+    }
+
+    private fun enqueue(event: DataChannelWrapperEvent): Delivery {
+        val delivery = Delivery(event = event, delivered = CompletableDeferred())
+        inFlight.begin()
+        deliveries.trySend(delivery)
+        return delivery
+    }
+
+    // Requires no lock. Stops every session until the app comes back; they are started again as they were.
+    private suspend fun stopForBackground() {
+        foregroundSince.clear()
+        coroutineScope {
+            links.forEach { (connectionId, link) ->
+                launch {
+                    link.mutex.withLock {
+                        link.isStoppedForBackground = true
+                        link.session?.let { session ->
+                            if (session.generation >= generation.get()) {
+                                link.resumeRequest = ResumeRequest(password = session.password, generation = session.generation)
+                            }
+                            stopSession(link, session, reason = REASON_APP_BACKGROUND)
+                            setStatus(connectionId, PeerConnectionStatus.CLOSED)
+                        }
+                    }
+                }
+            }
+        }
+        updateWatching()
+    }
+
+    private suspend fun restartAfterBackground() {
+        coroutineScope {
+            links.forEach { (connectionId, link) ->
+                launch {
+                    link.mutex.withLock {
+                        if (!link.isStoppedForBackground) return@withLock
+                        link.isStoppedForBackground = false
+                        val request = link.resumeRequest
+                        // A link being linked starts when the linking ends.
+                        if (link.pauseCount > 0 || request == null) return@withLock
+
+                        link.resumeRequest = null
+                        // Not after a terminate that happened meanwhile.
+                        if (request.generation >= generation.get() && link.session == null) {
+                            startSession(link, connectionId, request.password, request.generation, reason = REASON_APP_FOREGROUND)
+                        }
+                    }
+                }
+            }
+        }
+        updateWatching()
     }
 
     private fun link(connectionId: ConnectionIdHolder): Link = links.computeIfAbsent(connectionId) { Link() }
 
     private suspend fun send(session: Session, message: String): Result<Unit> = runCatchingCancellable {
-        withContext(ioDispatcher) { session.handle.send(message) }
+        inFlight.track { withContext(ioDispatcher) { session.handle.send(message) } }
     }.onFailure { error ->
         val reason = when (error) {
             is MessageNotConfirmedException -> "not confirmed within the ${error.limitMs} ms limit (maybe delivered)"
@@ -372,7 +464,8 @@ internal class IrohPeerdroidConnector(
         link.mutex.withLock {
             link.pauseCount = (link.pauseCount - 1).coerceAtLeast(0)
             val request = link.resumeRequest
-            if (link.pauseCount > 0 || request == null) return@withLock
+            // In the background, the session starts when the app comes back.
+            if (link.pauseCount > 0 || request == null || link.isStoppedForBackground) return@withLock
 
             link.resumeRequest = null
             // Not after a terminate that happened during the pause.
@@ -500,21 +593,22 @@ internal class IrohPeerdroidConnector(
         }
     }
 
-    // The message is confirmed already: hand it over, waiting for a collector if the last one just went away. It
-    // can only be lost if the last collector goes away in the instant between these two steps.
+    // The message is confirmed already: queue it for the app, and take no further event until it is handed over (so
+    // that the library holds back the next ones). It stays queued if the session stops meanwhile.
     private suspend fun deliver(session: Session, message: IrohEvent.Message) {
+        val delivery = enqueue(
+            DataChannelWrapperEvent.MessageFromRemoteConnectionId(
+                connectionIdHolder = session.connectionId,
+                messageInJsonString = message.message
+            )
+        )
         if (messages.subscriptionCount.value == 0) {
             RadixConnectLog.i(
                 "🧊 ${session.connectionId.logId} holding a confirmed message (${message.message.length} chars) until the app listens"
             )
         }
         awaitCollector(session)
-        messages.emit(
-            DataChannelWrapperEvent.MessageFromRemoteConnectionId(
-                connectionIdHolder = session.connectionId,
-                messageInJsonString = message.message
-            )
-        )
+        delivery.delivered.await()
     }
 
     // The session ended without being stopped by this class.
@@ -552,6 +646,17 @@ internal class IrohPeerdroidConnector(
             logDiagnostics(session, "iroh $change", isFailure = false)
             events.record(session.connectionId, SOURCE, change)
         }
+        if (connectionStatus == IrohConnectionStatus.CONNECTED) {
+            foregroundSince.remove(session.connectionId)?.let { since ->
+                logForegroundConnection(session.connectionId, "connected", since)
+            }
+        }
+    }
+
+    private fun logForegroundConnection(connectionId: ConnectionIdHolder, what: String, since: Long) {
+        val elapsedMs = monotonicMillis() - since
+        RadixConnectLog.i("🧊 ${connectionId.logId} iroh $what $elapsedMs ms after the app came to the foreground")
+        events.record(connectionId, SOURCE, "$what $elapsedMs ms after the app came to the foreground")
     }
 
     // One line with the library's summary (short endpoint ids, relay, path, RTT, last error), collapsed when repeated.
@@ -624,6 +729,12 @@ internal class IrohPeerdroidConnector(
                                 "${System.currentTimeMillis() - startedAt} ms: ${error.describe()}"
                         )
                     }
+                    // Still connected after the check: the connection survived the background.
+                    if (status.value[connectionId.id] == PeerConnectionStatus.OPEN) {
+                        foregroundSince.remove(connectionId)?.let { since ->
+                            logForegroundConnection(connectionId, "still connected", since)
+                        }
+                    }
                 }
             }
         }
@@ -660,5 +771,7 @@ internal class IrohPeerdroidConnector(
         private const val NETWORK_LOG_KEY_SUFFIX = "/network"
         private const val REASON_NETWORK_CHANGE = "network change"
         private const val REASON_APP_FOREGROUND = "app foreground"
+        private const val REASON_APP_BACKGROUND = "app in background"
+        private const val NANOS_PER_MILLI = 1_000_000L
     }
 }

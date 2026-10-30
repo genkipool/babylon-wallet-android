@@ -708,6 +708,23 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `the app background is passed on to every transport, and WebRTC's connections are left alone`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        webRtc.setStatus(idA, PeerConnectionStatus.OPEN)
+
+        sut.onAppBackground()
+        runCurrent()
+
+        assertEquals(1, iroh.appBackgroundCount)
+        assertEquals(1, webRtc.appBackgroundCount)
+        assertTrue(webRtc.deletedIds.isEmpty())
+        assertEquals(0, webRtc.terminateCount)
+        assertEquals(listOf(idA), webRtc.connectedIds)
+        assertEquals(PeerConnectionStatus.OPEN, sut.peerConnectionStatus.first()[idA])
+    }
+
+    @Test
     fun `the diagnostics hold the recent events of the link and of its transports, oldest first`() = runTest {
         val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         sut.connectToConnectorExtension(transportProfile, passwordA)
