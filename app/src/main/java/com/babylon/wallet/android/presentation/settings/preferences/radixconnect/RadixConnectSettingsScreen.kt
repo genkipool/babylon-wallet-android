@@ -123,7 +123,7 @@ private fun RadixConnectSettingsContent(
             state.relayServers?.let { relayServers ->
                 relayServerItems(
                     relayServers = relayServers,
-                    defaultRelayUrl = state.defaultRelayUrl,
+                    publicRelayUrls = state.publicRelayUrls,
                     onRelayServerClick = onRelayServerClick
                 )
             }
@@ -153,14 +153,14 @@ private fun RadixConnectSettingsContent(
 
 private fun LazyListScope.relayServerItems(
     relayServers: IrohRelayServers,
-    defaultRelayUrl: String?,
+    publicRelayUrls: ImmutableList<String>?,
     onRelayServerClick: (IrohRelayServer) -> Unit
 ) {
     item { ListLabel(text = stringResource(id = R.string.preferences_radixConnect_relays_current)) }
     item {
         RelayServerView(
             relayServer = relayServers.current,
-            defaultRelayUrl = defaultRelayUrl,
+            publicRelayUrls = publicRelayUrls,
             onClick = { onRelayServerClick(relayServers.current) }
         )
     }
@@ -171,7 +171,7 @@ private fun LazyListScope.relayServerItems(
         item {
             RelayServerView(
                 relayServer = relayServer,
-                defaultRelayUrl = defaultRelayUrl,
+                publicRelayUrls = publicRelayUrls,
                 onClick = { onRelayServerClick(relayServer) }
             )
             if (index < relayServers.others.lastIndex) {
@@ -276,7 +276,7 @@ private fun TransportItem(
 @Composable
 private fun RelayServerView(
     relayServer: IrohRelayServer,
-    defaultRelayUrl: String?,
+    publicRelayUrls: ImmutableList<String>?,
     onClick: () -> Unit
 ) {
     Row(
@@ -295,8 +295,8 @@ private fun RelayServerView(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             val (title, subtitle) = when (relayServer) {
-                IrohRelayServer.Default -> stringResource(id = R.string.preferences_radixConnect_relays_default) to
-                    (defaultRelayUrl ?: stringResource(id = R.string.preferences_radixConnect_relay_unavailable))
+                IrohRelayServer.Public -> stringResource(id = R.string.preferences_radixConnect_relays_public) to
+                    (publicRelayUrls?.relayHosts() ?: stringResource(id = R.string.preferences_radixConnect_relay_unavailable))
 
                 is IrohRelayServer.Custom -> relayServer.url to null
             }
@@ -359,9 +359,9 @@ private fun RadixConnectSettingsPreview() {
                 transport = RadixConnectTransport.AUTOMATIC,
                 relayServers = IrohRelayServers(
                     current = IrohRelayServer.Custom("https://relay.example.com"),
-                    others = listOf(IrohRelayServer.Default)
+                    others = listOf(IrohRelayServer.Public)
                 ),
-                defaultRelayUrl = "https://euc1-1.relay.n0.iroh.link./"
+                publicRelayUrls = persistentListOf("https://euc1-1.relay.n0.iroh.link./", "https://use1-1.relay.n0.iroh.link./")
             ),
             connectorDiagnostics = persistentListOf(
                 ConnectorDiagnostics(

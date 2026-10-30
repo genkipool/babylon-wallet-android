@@ -13,6 +13,8 @@ import com.babylon.wallet.android.presentation.common.StateViewModel
 import com.babylon.wallet.android.presentation.common.UiMessage
 import com.babylon.wallet.android.presentation.common.UiState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.launchIn
@@ -49,13 +51,17 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
 
         viewModelScope.launch {
             // The first call loads the native library: keep it off the main thread.
-            val defaultRelayUrl = withContext(defaultDispatcher) {
-                runCatching { irohRelayConfig.defaultRelayUrl() }
+            val publicRelayUrls = withContext(defaultDispatcher) {
+                runCatching { irohRelayConfig.publicRelayUrls() }
                     .onFailure { error -> Timber.w("iroh library unavailable: ${error.javaClass.simpleName}") }
                     .getOrNull()
             }
             _state.update { state ->
-                state.copy(isLoaded = true, isLibraryAvailable = defaultRelayUrl != null, defaultRelayUrl = defaultRelayUrl)
+                state.copy(
+                    isLoaded = true,
+                    isLibraryAvailable = publicRelayUrls != null,
+                    publicRelayUrls = publicRelayUrls?.toPersistentList()
+                )
             }
         }
     }
@@ -74,7 +80,7 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
             val result = when (relayServer) {
                 null -> irohRelaysRepository.add(state.relayUrl)
                 is IrohRelayServer.Custom -> irohRelaysRepository.update(relayServer, state.relayUrl)
-                IrohRelayServer.Default -> return@launch
+                IrohRelayServer.Public -> return@launch
             }
             result.onSuccess { sendEvent(Event.Dismiss) }.onFailure(::onFailure)
         }
@@ -162,7 +168,8 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
         val relayUrl: String = "",
         val isLoaded: Boolean = false,
         val isLibraryAvailable: Boolean = false,
-        val defaultRelayUrl: String? = null,
+        // n0's public relays, for display.
+        val publicRelayUrls: ImmutableList<String>? = null,
         val isCurrent: Boolean = false,
         val fieldError: FieldError? = null,
         val isSaveEnabled: Boolean = false,
@@ -170,11 +177,11 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
         val errorMessage: UiMessage.ErrorMessage? = null
     ) : UiState {
 
-        val isDefault: Boolean
-            get() = relayServer == IrohRelayServer.Default
+        val isPublic: Boolean
+            get() = relayServer == IrohRelayServer.Public
 
         val isEditable: Boolean
-            get() = !isDefault && isLoaded && isLibraryAvailable
+            get() = !isPublic && isLoaded && isLibraryAvailable
 
         val canBeRemoved: Boolean
             get() = relayServer is IrohRelayServer.Custom

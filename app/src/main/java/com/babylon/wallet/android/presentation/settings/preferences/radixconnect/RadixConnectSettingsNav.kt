@@ -16,10 +16,10 @@ import com.babylon.wallet.android.data.repository.radixconnect.IrohRelayServer
 private const val ROUTE_RADIX_CONNECT_SETTINGS = "radix_connect_settings_route"
 
 internal const val ARG_IROH_RELAY_URL = "arg_iroh_relay_url"
-internal const val ARG_IROH_RELAY_IS_DEFAULT = "arg_iroh_relay_is_default"
+internal const val ARG_IROH_RELAY_IS_PUBLIC = "arg_iroh_relay_is_public"
 private const val DESTINATION_IROH_RELAY_SERVER = "iroh_relay_server_details_route"
 private const val ROUTE_IROH_RELAY_SERVER =
-    "$DESTINATION_IROH_RELAY_SERVER?$ARG_IROH_RELAY_URL={$ARG_IROH_RELAY_URL}&$ARG_IROH_RELAY_IS_DEFAULT={$ARG_IROH_RELAY_IS_DEFAULT}"
+    "$DESTINATION_IROH_RELAY_SERVER?$ARG_IROH_RELAY_URL={$ARG_IROH_RELAY_URL}&$ARG_IROH_RELAY_IS_PUBLIC={$ARG_IROH_RELAY_IS_PUBLIC}"
 
 /**
  * The relay server a details screen shows: null for a new one.
@@ -30,7 +30,7 @@ class IrohRelayServerDetailsArgs(
 
     constructor(savedStateHandle: SavedStateHandle) : this(
         relayServer = when {
-            savedStateHandle.get<Boolean>(ARG_IROH_RELAY_IS_DEFAULT) == true -> IrohRelayServer.Default
+            savedStateHandle.get<Boolean>(ARG_IROH_RELAY_IS_PUBLIC) == true -> IrohRelayServer.Public
             else -> savedStateHandle.get<String>(ARG_IROH_RELAY_URL)
                 ?.takeIf { it.isNotEmpty() }
                 ?.let { IrohRelayServer.Custom(it) }
@@ -46,8 +46,8 @@ fun NavController.radixConnectSettings() {
 
 fun NavController.irohRelayServerDetails(relayServer: IrohRelayServer?) {
     val url = (relayServer as? IrohRelayServer.Custom)?.url?.let { Uri.encode(it) }.orEmpty()
-    val isDefault = relayServer == IrohRelayServer.Default
-    navigate("$DESTINATION_IROH_RELAY_SERVER?$ARG_IROH_RELAY_URL=$url&$ARG_IROH_RELAY_IS_DEFAULT=$isDefault")
+    val isPublic = relayServer == IrohRelayServer.Public
+    navigate("$DESTINATION_IROH_RELAY_SERVER?$ARG_IROH_RELAY_URL=$url&$ARG_IROH_RELAY_IS_PUBLIC=$isPublic")
 }
 
 fun NavGraphBuilder.radixConnectSettings(
@@ -82,7 +82,7 @@ fun NavGraphBuilder.irohRelayServerDetails(
                 nullable = true
                 defaultValue = null
             },
-            navArgument(ARG_IROH_RELAY_IS_DEFAULT) {
+            navArgument(ARG_IROH_RELAY_IS_PUBLIC) {
                 type = NavType.BoolType
                 defaultValue = false
             }

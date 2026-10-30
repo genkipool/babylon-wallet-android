@@ -25,7 +25,8 @@ class RadixConnectDiagnosticsReportTest {
                     status = PeerConnectionStatus.OPEN,
                     lastError = null,
                     session = IrohSessionDiagnostics(
-                        relayUrl = "https://relay.example.com/",
+                        relayUrl = "https://euc1-1.relay.n0.iroh.link./",
+                        usesPublicRelays = true,
                         isRelayConnected = true,
                         relayError = null,
                         path = IrohPath.DIRECT,
@@ -45,11 +46,13 @@ class RadixConnectDiagnosticsReportTest {
         )
     )
 
-    private fun report(connectors: List<ConnectorDiagnostics> = listOf(connector)) = RadixConnectDiagnosticsReport.build(
+    private fun report(
+        connectors: List<ConnectorDiagnostics> = listOf(connector),
+        relayServer: IrohRelayServer = IrohRelayServer.Public
+    ) = RadixConnectDiagnosticsReport.build(
         appVersion = "1.22.2 (95)",
         transport = RadixConnectTransport.AUTOMATIC,
-        relayServer = IrohRelayServer.Default,
-        defaultRelayUrl = "https://default.relay.example.com/",
+        relayServer = relayServer,
         connectors = connectors
     )
 
@@ -60,14 +63,47 @@ class RadixConnectDiagnosticsReportTest {
             Radix Connect diagnostics
             App version: 1.22.2 (95)
             Connection method: automatic
-            iroh relay server: default (https://default.relay.example.com/)
+            iroh relay server: public (closest, n0)
             Connectors: 1
 
             "Chrome on my laptop" (link 1a2b3c4d): open
-              iroh: open, relay https://relay.example.com/ (connected), path direct, RTT 42 ms, failed attempts 0, connected for 12 s, last error: none
+              iroh: open, relay public (relay https://euc1-1.relay.n0.iroh.link./) (connected), path direct, RTT 42 ms, failed attempts 0, connected for 12 s, last error: none
               WebRTC: closed, signaling server wss://signaling.example.com, last error: peer connection disconnected
             """.trimIndent(),
             report()
+        )
+    }
+
+    @Test
+    fun `a custom relay is reported with its URL`() {
+        val customConnector = connector.copy(
+            diagnostics = connector.diagnostics.copy(
+                transports = listOf(
+                    TransportDiagnostics.Iroh(
+                        status = PeerConnectionStatus.CLOSED,
+                        lastError = "dial: timed out",
+                        session = (connector.diagnostics.transports.first() as TransportDiagnostics.Iroh).session?.copy(
+                            relayUrl = "https://relay.example.com/",
+                            usesPublicRelays = false,
+                            isRelayConnected = false,
+                            path = null,
+                            rttMs = null,
+                            failedAttempts = 3,
+                            connectedForMs = null
+                        )
+                    )
+                )
+            )
+        )
+
+        val report = report(listOf(customConnector), relayServer = IrohRelayServer.Custom("https://relay.example.com/"))
+
+        assertEquals(
+            listOf(
+                "iroh relay server: https://relay.example.com/",
+                "  iroh: closed, relay https://relay.example.com/ (NOT connected), failed attempts 3, last error: dial: timed out"
+            ),
+            report.lines().filter { it.contains("relay") }
         )
     }
 

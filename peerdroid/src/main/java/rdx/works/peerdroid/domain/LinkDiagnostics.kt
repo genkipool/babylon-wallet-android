@@ -63,10 +63,13 @@ sealed interface TransportDiagnostics {
 /**
  * A snapshot of an iroh session, as reported by the library. Holds no secrets (endpoint ids are public keys).
  *
+ * @param relayUrl the relay in use: the custom one, or the public relay this end connected to (null until then).
+ * @param usesPublicRelays whether this end uses n0's public relays rather than a custom one.
  * @param summary everything in one line, ready for a log.
  */
 data class IrohSessionDiagnostics(
-    val relayUrl: String,
+    val relayUrl: String?,
+    val usesPublicRelays: Boolean,
     val isRelayConnected: Boolean,
     val relayError: String?,
     val path: IrohPath?,

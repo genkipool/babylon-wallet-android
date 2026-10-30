@@ -12,9 +12,9 @@ import timber.log.Timber
 interface IrohRelayConfig {
 
     /**
-     * The relay used when none is configured.
+     * n0's public relays, used when no custom relay is configured (each end uses its closest one): for display.
      */
-    fun defaultRelayUrl(): String
+    fun publicRelayUrls(): List<String>
 
     /**
      * Returns null when [relayUrl] is usable, otherwise why it is not.
@@ -29,8 +29,9 @@ interface IrohRelayConfig {
 internal interface IrohSessionFactory : IrohRelayConfig {
 
     /**
-     * Starts the wallet end of the link secured by [password], through [relayUrl] (null: [defaultRelayUrl]).
-     * The session connects (and reconnects) in the background; it is not connected yet when this returns.
+     * Starts the wallet end of the link secured by [password], through the custom relay [relayUrl], or through n0's
+     * public relays when null (the connector extension is then found through n0's address lookup). The session
+     * connects (and reconnects) in the background; it is not connected yet when this returns.
      */
     suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle
 }
@@ -95,14 +96,14 @@ internal sealed interface IrohEvent {
 }
 
 /**
- * The relay URL a session should use for the stored [relayUrl]: null (the library default) when nothing usable is
- * stored, or when it cannot be validated. The settings UI only stores valid URLs; this guards against anything else.
+ * The custom relay URL a session should use for the stored [relayUrl]: null (n0's public relays) when nothing usable
+ * is stored, or when it cannot be validated. The settings UI only stores valid URLs; this guards against anything else.
  */
 internal fun IrohRelayConfig.resolveRelayUrl(relayUrl: String?): String? {
     val candidate = relayUrl?.trim()?.takeIf { it.isNotEmpty() } ?: return null
     val error = runCatchingCancellable { validateRelayUrl(candidate) }
         .getOrElse { exception -> "it could not be validated (${exception.javaClass.simpleName})" }
         ?: return candidate
-    Timber.w("🧊 ignoring the configured iroh relay ($error), using the default relay")
+    Timber.w("🧊 ignoring the configured iroh relay ($error), using the public relays")
     return null
 }

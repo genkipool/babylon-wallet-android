@@ -11,8 +11,8 @@ import com.radixdlt.connect.iroh.IrohSession
 import com.radixdlt.connect.iroh.IrohSessionConfig
 import com.radixdlt.connect.iroh.IrohSessionEvent
 import com.radixdlt.connect.iroh.RadixConnectIrohAndroid
-import com.radixdlt.connect.iroh.irohDefaultRelayUrl
 import com.radixdlt.connect.iroh.irohInstallLogSink
+import com.radixdlt.connect.iroh.irohPublicRelayUrls
 import com.radixdlt.connect.iroh.irohValidateRelayUrl
 import com.radixdlt.sargon.RadixConnectPassword
 import com.radixdlt.sargon.extensions.bytes
@@ -32,13 +32,14 @@ internal class NativeIrohSessionFactory(
     @Volatile
     private var isLibraryInitialised = false
 
-    override fun defaultRelayUrl(): String = withNativeLibrary { irohDefaultRelayUrl() }
+    override fun publicRelayUrls(): List<String> = withNativeLibrary { irohPublicRelayUrls() }
 
     override fun validateRelayUrl(relayUrl: String): String? = withNativeLibrary { irohValidateRelayUrl(relayUrl) }
 
     override suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle {
         initialiseLibrary()
-        val config = IrohSessionConfig(relayUrl = relayUrl ?: defaultRelayUrl())
+        // No relay URL: n0's public relays.
+        val config = IrohSessionConfig(relayUrl = relayUrl)
         val passwordBytes = password.toByteArray()
         val session = try {
             withNativeLibrary { IrohSession.start(password = passwordBytes, role = IrohRole.WALLET, config = config) }
@@ -97,6 +98,7 @@ private class NativeIrohSessionHandle(
     override fun diagnostics(): IrohSessionDiagnostics = session.diagnostics().let { diagnostics ->
         IrohSessionDiagnostics(
             relayUrl = diagnostics.relayUrl,
+            usesPublicRelays = diagnostics.publicRelays,
             isRelayConnected = diagnostics.relayConnected,
             relayError = diagnostics.relayError,
             path = when (diagnostics.path) {

@@ -28,7 +28,7 @@ class IrohRelayServerDetailsViewModelTest : StateViewModelTest<IrohRelayServerDe
         savedStateHandle = SavedStateHandle(
             mapOf(
                 ARG_IROH_RELAY_URL to (relayServer as? IrohRelayServer.Custom)?.url,
-                ARG_IROH_RELAY_IS_DEFAULT to (relayServer == IrohRelayServer.Default)
+                ARG_IROH_RELAY_IS_PUBLIC to (relayServer == IrohRelayServer.Public)
             )
         ),
         irohRelaysRepository = IrohRelaysRepositoryImpl(
@@ -117,15 +117,15 @@ class IrohRelayServerDetailsViewModelTest : StateViewModelTest<IrohRelayServerDe
     }
 
     @Test
-    fun `the default relay server shows its URL and cannot be edited or removed`() = runTest {
-        relayServer = IrohRelayServer.Default
+    fun `the public relays show their hosts and cannot be edited or removed`() = runTest {
+        relayServer = IrohRelayServer.Public
         preferences.irohRelaysState.value = SavedIrohRelays(current = IrohRelay("https://relay.example.com"))
         val vm = vm.value
         advanceUntilIdle()
 
         val state = vm.state.value
-        assertTrue(state.isDefault)
-        assertEquals(FakeIrohRelayConfig.DEFAULT_RELAY, state.defaultRelayUrl)
+        assertTrue(state.isPublic)
+        assertEquals(FakeIrohRelayConfig.PUBLIC_RELAYS, state.publicRelayUrls)
         assertFalse(state.isEditable)
         assertFalse(state.canBeRemoved)
         assertTrue(state.canBeMadeCurrent)

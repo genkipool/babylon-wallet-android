@@ -79,12 +79,12 @@ class RadixConnectSettingsViewModel @Inject constructor(
 
         viewModelScope.launch {
             // The first call loads the native library: keep it off the main thread.
-            val defaultRelayUrl = withContext(defaultDispatcher) {
-                runCatching { irohRelayConfig.defaultRelayUrl() }
+            val publicRelayUrls = withContext(defaultDispatcher) {
+                runCatching { irohRelayConfig.publicRelayUrls() }
                     .onFailure { error -> Timber.w("iroh library unavailable: ${error.javaClass.simpleName}") }
                     .getOrNull()
             }
-            _state.update { state -> state.copy(defaultRelayUrl = defaultRelayUrl) }
+            _state.update { state -> state.copy(publicRelayUrls = publicRelayUrls?.toPersistentList()) }
         }
     }
 
@@ -100,7 +100,6 @@ class RadixConnectSettingsViewModel @Inject constructor(
             appVersion = "${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
             transport = transport,
             relayServer = relayServers?.current,
-            defaultRelayUrl = defaultRelayUrl,
             connectors = connectorDiagnostics.value.orEmpty()
         )
     }
@@ -122,8 +121,8 @@ class RadixConnectSettingsViewModel @Inject constructor(
     data class State(
         val transport: RadixConnectTransport = RadixConnectTransport.DEFAULT,
         val relayServers: IrohRelayServers? = null,
-        // Null when the iroh library is not available on this device.
-        val defaultRelayUrl: String? = null
+        // n0's public relays, for display. Null when the iroh library is not available on this device.
+        val publicRelayUrls: ImmutableList<String>? = null
     ) : UiState
 
     companion object {

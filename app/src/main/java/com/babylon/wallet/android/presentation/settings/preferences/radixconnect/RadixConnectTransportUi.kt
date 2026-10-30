@@ -3,6 +3,7 @@ package com.babylon.wallet.android.presentation.settings.preferences.radixconnec
 import androidx.annotation.StringRes
 import com.babylon.wallet.android.R
 import rdx.works.core.domain.RadixConnectTransport
+import java.net.URI
 
 @StringRes
 fun RadixConnectTransport.titleRes(): Int = when (this) {
@@ -16,4 +17,11 @@ fun RadixConnectTransport.subtitleRes(): Int = when (this) {
     RadixConnectTransport.AUTOMATIC -> R.string.preferences_radixConnect_automatic_subtitle
     RadixConnectTransport.WEBRTC -> R.string.preferences_radixConnect_webRtc_subtitle
     RadixConnectTransport.IROH -> R.string.preferences_radixConnect_iroh_subtitle
+}
+
+/**
+ * The hosts of relay URLs, e.g. "euc1-1.relay.n0.iroh.link, use1-1.relay.n0.iroh.link", for display.
+ */
+fun List<String>.relayHosts(): String = joinToString(separator = ", ") { url ->
+    runCatching { URI(url.trim()).host }.getOrNull()?.trimEnd('.') ?: url
 }

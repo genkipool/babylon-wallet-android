@@ -4,6 +4,7 @@ import com.babylon.wallet.android.data.repository.radixconnect.IrohRelayServer
 import rdx.works.core.domain.RadixConnectTransport
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.IrohPath
+import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.LinkDiagnostics
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
@@ -31,13 +32,12 @@ object RadixConnectDiagnosticsReport {
         appVersion: String,
         transport: RadixConnectTransport,
         relayServer: IrohRelayServer?,
-        defaultRelayUrl: String?,
         connectors: List<ConnectorDiagnostics>
     ): String = buildString {
         appendLine("Radix Connect diagnostics")
         appendLine("App version: $appVersion")
         appendLine("Connection method: ${transport.name.lowercase(Locale.ROOT)}")
-        appendLine("iroh relay server: ${relayServer.describe(defaultRelayUrl)}")
+        appendLine("iroh relay server: ${relayServer.describe()}")
         appendLine("Connectors: ${connectors.size}")
         connectors.forEach { connector ->
             appendLine()
@@ -60,7 +60,7 @@ object RadixConnectDiagnosticsReport {
 
         is TransportDiagnostics.Iroh -> listOfNotNull(
             "iroh: ${status.describe()}",
-            session?.let { "relay ${it.relayUrl} (${if (it.isRelayConnected) "connected" else "NOT connected"})" },
+            session?.let { "relay ${it.relayDescription()} (${if (it.isRelayConnected) "connected" else "NOT connected"})" },
             session?.relayError?.let { "relay error: $it" },
             session?.path?.let { "path ${it.describe()}" },
             session?.rttMs?.let { "RTT $it ms" },
@@ -77,9 +77,16 @@ object RadixConnectDiagnosticsReport {
 
     private fun PeerConnectionStatus?.describe() = this?.name?.lowercase(Locale.ROOT) ?: "not running"
 
-    private fun IrohRelayServer?.describe(defaultRelayUrl: String?) = when (this) {
+    private fun IrohRelayServer?.describe() = when (this) {
         is IrohRelayServer.Custom -> url
-        IrohRelayServer.Default, null -> "default (${defaultRelayUrl ?: "unavailable"})"
+        IrohRelayServer.Public, null -> "public (closest, n0)"
+    }
+
+    // The public relay this end connected to, or the custom one.
+    private fun IrohSessionDiagnostics.relayDescription() = if (usesPublicRelays) {
+        "public (relay ${relayUrl ?: "not chosen yet"})"
+    } else {
+        relayUrl ?: "-"
     }
 
     private const val MILLIS_PER_SECOND = 1_000

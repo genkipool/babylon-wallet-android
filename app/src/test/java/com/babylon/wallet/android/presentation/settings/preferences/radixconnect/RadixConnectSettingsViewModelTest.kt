@@ -94,8 +94,8 @@ class RadixConnectSettingsViewModelTest : StateViewModelTest<RadixConnectSetting
         val state = vm.state.value
         assertEquals(RadixConnectTransport.WEBRTC, state.transport)
         assertEquals(IrohRelayServer.Custom("https://relay.example.com"), state.relayServers?.current)
-        assertEquals(listOf(IrohRelayServer.Default), state.relayServers?.others)
-        assertEquals(FakeIrohRelayConfig.DEFAULT_RELAY, state.defaultRelayUrl)
+        assertEquals(listOf(IrohRelayServer.Public), state.relayServers?.others)
+        assertEquals(FakeIrohRelayConfig.PUBLIC_RELAYS, state.publicRelayUrls)
     }
 
     @Test

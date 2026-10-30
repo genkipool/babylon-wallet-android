@@ -27,8 +27,8 @@ class IrohRelaysRepositoryTest {
     private val relayB = IrohRelayServer.Custom("https://b.example.com")
 
     @Test
-    fun `the default relay server is current when none was chosen`() = runTest {
-        assertEquals(IrohRelayServers(current = IrohRelayServer.Default, others = emptyList()), sut.relayServers.first())
+    fun `the public relays are current when nothing was chosen`() = runTest {
+        assertEquals(IrohRelayServers(current = IrohRelayServer.Public, others = emptyList()), sut.relayServers.first())
     }
 
     @Test
@@ -37,7 +37,7 @@ class IrohRelaysRepositoryTest {
         sut.add("https://b.example.com")
 
         assertEquals(
-            IrohRelayServers(current = IrohRelayServer.Default, others = listOf(relayA, relayB)),
+            IrohRelayServers(current = IrohRelayServer.Public, others = listOf(relayA, relayB)),
             sut.relayServers.first()
         )
     }
@@ -70,19 +70,19 @@ class IrohRelaysRepositoryTest {
 
         sut.makeCurrent(relayB)
         assertEquals(
-            IrohRelayServers(current = relayB, others = listOf(IrohRelayServer.Default, relayA)),
+            IrohRelayServers(current = relayB, others = listOf(IrohRelayServer.Public, relayA)),
             sut.relayServers.first()
         )
 
         sut.makeCurrent(relayA)
         assertEquals(
-            IrohRelayServers(current = relayA, others = listOf(IrohRelayServer.Default, relayB)),
+            IrohRelayServers(current = relayA, others = listOf(IrohRelayServer.Public, relayB)),
             sut.relayServers.first()
         )
 
-        sut.makeCurrent(IrohRelayServer.Default)
+        sut.makeCurrent(IrohRelayServer.Public)
         assertEquals(
-            IrohRelayServers(current = IrohRelayServer.Default, others = listOf(relayA, relayB)),
+            IrohRelayServers(current = IrohRelayServer.Public, others = listOf(relayA, relayB)),
             sut.relayServers.first()
         )
     }
@@ -93,14 +93,14 @@ class IrohRelaysRepositoryTest {
     }
 
     @Test
-    fun `the default relay server cannot be removed`() = runTest {
-        val result = sut.remove(IrohRelayServer.Default)
+    fun `the public relays cannot be removed`() = runTest {
+        val result = sut.remove(IrohRelayServer.Public)
 
-        assertTrue(result.exceptionOrNull() is IrohRelayServerException.DefaultCannotBeRemoved)
+        assertTrue(result.exceptionOrNull() is IrohRelayServerException.PublicCannotBeRemoved)
     }
 
     @Test
-    fun `removing the current relay server makes the default one current`() = runTest {
+    fun `removing the current relay server makes the public relays current`() = runTest {
         sut.add("https://a.example.com")
         sut.add("https://b.example.com")
         sut.makeCurrent(relayA)
@@ -108,7 +108,7 @@ class IrohRelaysRepositoryTest {
         sut.remove(relayA)
 
         assertEquals(
-            IrohRelayServers(current = IrohRelayServer.Default, others = listOf(relayB)),
+            IrohRelayServers(current = IrohRelayServer.Public, others = listOf(relayB)),
             sut.relayServers.first()
         )
     }

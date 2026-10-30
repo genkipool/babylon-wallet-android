@@ -247,6 +247,9 @@
   <string name="linkedConnectors_renameConnector_update">Update</string>
   <string name="linkedConnectors_renameConnector_errorEmpty">Linked Connector name required</string>
   <string name="linkedConnectors_renameConnector_successHud">Updated</string>
+  <string name="linkedConnectors_status_connectedIroh">Connected · iroh</string>
+  <string name="linkedConnectors_status_connectedWebRtc">Connected · WebRTC</string>
+  <string name="linkedConnectors_status_notConnected">Not connected</string>
   <string name="gateways_title">Gateways</string>
   <string name="gateways_subtitle">Choose the gateway your wallet will use to connect to the Radix Network or test networks. Only change this if you know what you’re doing.</string>
   <string name="gateways_rcNetGateway">RCnet Gateway</string>
@@ -1281,9 +1284,10 @@ Code: %s</string>
   <string name="preferences_radixConnect_relays_title">iroh Relay Servers</string>
   <string name="preferences_radixConnect_relays_current">Current</string>
   <string name="preferences_radixConnect_relays_others">Others</string>
-  <string name="preferences_radixConnect_relays_default">Default relay server</string>
+  <string name="preferences_radixConnect_relays_public">Public relays (closest, n0)</string>
+  <string name="preferences_radixConnect_relays_publicInfo">Each end uses its closest public relay and finds the other one by itself: nothing to configure.</string>
   <string name="preferences_radixConnect_relays_add">Add New Relay Server</string>
-  <string name="preferences_radixConnect_info">iroh connections are end-to-end encrypted. They are direct when possible, and go through the relay server otherwise. The connector must use the same relay server.</string>
+  <string name="preferences_radixConnect_info">iroh connections are end-to-end encrypted. They are direct when possible, and go through a relay server otherwise. The public relays need nothing configured. Both the wallet and the connector must make the same relay choice: with a custom relay server, the connector must use the same one.</string>
   <string name="preferences_radixConnect_relay_title">iroh Relay Server</string>
   <string name="preferences_radixConnect_relay_url">Relay Server URL</string>
   <string name="preferences_radixConnect_relay_urlInfo">Use https://, or http:// only for a relay server on your own machine or network.</string>

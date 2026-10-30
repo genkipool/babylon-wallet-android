@@ -9,9 +9,9 @@ class FakeIrohRelayConfig(
     var isLibraryAvailable: Boolean = true
 ) : IrohRelayConfig {
 
-    override fun defaultRelayUrl(): String {
+    override fun publicRelayUrls(): List<String> {
         check(isLibraryAvailable) { "the radix-connect-iroh native library is not available" }
-        return DEFAULT_RELAY
+        return PUBLIC_RELAYS
     }
 
     override fun validateRelayUrl(relayUrl: String): String? {
@@ -24,6 +24,6 @@ class FakeIrohRelayConfig(
     }
 
     companion object {
-        const val DEFAULT_RELAY = "https://default.relay.example.com"
+        val PUBLIC_RELAYS = listOf("https://euc1-1.relay.example.com./", "https://use1-1.relay.example.com./")
     }
 }

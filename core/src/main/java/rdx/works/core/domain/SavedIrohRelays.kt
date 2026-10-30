@@ -15,8 +15,8 @@ data class IrohRelay(
 /**
  * The iroh relay servers known to the wallet, like `SavedP2PTransportProfiles` for the signaling servers.
  *
- * The built-in default relay (provided by the iroh library) is never stored: [current] is null while it is in use,
- * and it is implicitly one of the others otherwise.
+ * The default, n0's public relays (each end uses its closest one), is never stored: [current] is null while they are
+ * used, and they are implicitly one of the others otherwise.
  */
 @Serializable
 data class SavedIrohRelays(

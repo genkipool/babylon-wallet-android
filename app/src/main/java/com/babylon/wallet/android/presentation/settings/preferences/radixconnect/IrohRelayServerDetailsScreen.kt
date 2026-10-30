@@ -128,8 +128,8 @@ private fun IrohRelayServerDetailsContent(
                 .padding(padding)
                 .padding(RadixTheme.dimensions.paddingDefault)
         ) {
-            if (state.isDefault) {
-                DefaultRelayServer(state)
+            if (state.isPublic) {
+                PublicRelays(state)
             } else {
                 RelayServerUrlField(state, onRelayUrlChanged)
             }
@@ -138,21 +138,28 @@ private fun IrohRelayServerDetailsContent(
 }
 
 @Composable
-private fun DefaultRelayServer(
+private fun PublicRelays(
     state: IrohRelayServerDetailsViewModel.State,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier) {
         Text(
-            text = stringResource(id = R.string.preferences_radixConnect_relays_default),
+            text = stringResource(id = R.string.preferences_radixConnect_relays_public),
             style = RadixTheme.typography.body1HighImportance,
             color = RadixTheme.colors.text
         )
         Spacer(modifier = Modifier.height(RadixTheme.dimensions.paddingSmall))
         Text(
-            text = state.defaultRelayUrl ?: stringResource(id = R.string.preferences_radixConnect_relay_unavailable),
+            text = stringResource(id = R.string.preferences_radixConnect_relays_publicInfo),
             style = RadixTheme.typography.body2Regular,
-            color = if (state.defaultRelayUrl != null || !state.isLoaded) RadixTheme.colors.textSecondary else RadixTheme.colors.error
+            color = RadixTheme.colors.textSecondary
+        )
+        Spacer(modifier = Modifier.height(RadixTheme.dimensions.paddingSmall))
+        Text(
+            text = state.publicRelayUrls?.relayHosts()
+                ?: if (state.isLoaded) stringResource(id = R.string.preferences_radixConnect_relay_unavailable) else "",
+            style = RadixTheme.typography.body2Regular,
+            color = if (state.publicRelayUrls != null || !state.isLoaded) RadixTheme.colors.textSecondary else RadixTheme.colors.error
         )
     }
 }
@@ -218,7 +225,7 @@ private fun BottomButtons(
 ) {
     RadixBottomBar(
         button = {
-            if (state.isDefault) {
+            if (state.isPublic) {
                 RadixPrimaryButton(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -239,7 +246,7 @@ private fun BottomButtons(
             }
         },
         additionalBottomContent = {
-            if (!state.isDefault && state.relayServer != null && state.canBeMadeCurrent) {
+            if (!state.isPublic && state.relayServer != null && state.canBeMadeCurrent) {
                 Spacer(modifier = Modifier.height(RadixTheme.dimensions.paddingSmall))
                 RadixSecondaryButton(
                     modifier = Modifier

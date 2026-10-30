@@ -18,15 +18,16 @@ import javax.inject.Inject
 sealed interface IrohRelayServer {
 
     /**
-     * The relay built into the iroh library ([IrohRelayConfig.defaultRelayUrl]). Always listed, never removed.
+     * n0's public relays ([IrohRelayConfig.publicRelayUrls]): each end uses its closest one, and finds the other
+     * through n0's address lookup. The default: always listed, never removed, nothing to configure.
      */
-    data object Default : IrohRelayServer
+    data object Public : IrohRelayServer
 
     data class Custom(val url: String) : IrohRelayServer
 }
 
 /**
- * The relay servers: the one in use, then the others (the default one included when not in use).
+ * The relay servers: the one in use, then the others (the public relays included when not in use).
  */
 data class IrohRelayServers(
     val current: IrohRelayServer,
@@ -41,7 +42,7 @@ sealed class IrohRelayServerException(message: String) : Exception(message) {
 
     class NotFound : IrohRelayServerException("the relay server is not in the list")
 
-    class DefaultCannotBeRemoved : IrohRelayServerException("the default relay server cannot be removed")
+    class PublicCannotBeRemoved : IrohRelayServerException("the public relays cannot be removed")
 }
 
 interface IrohRelaysRepository {
@@ -58,7 +59,7 @@ interface IrohRelaysRepository {
     suspend fun update(relayServer: IrohRelayServer.Custom, url: String): Result<IrohRelayServer.Custom>
 
     /**
-     * Removes a custom relay server. When it is the current one, the default relay server becomes current.
+     * Removes a custom relay server. When it is the current one, the public relays become current.
      */
     suspend fun remove(relayServer: IrohRelayServer): Result<Unit>
 
@@ -74,8 +75,8 @@ class IrohRelaysRepositoryImpl @Inject constructor(
     override val relayServers: Flow<IrohRelayServers> = radixConnectPreferences.irohRelays.map { saved ->
         val current = saved.current
         IrohRelayServers(
-            current = current?.let { IrohRelayServer.Custom(it.url) } ?: IrohRelayServer.Default,
-            others = listOfNotNull(IrohRelayServer.Default.takeIf { current != null }) +
+            current = current?.let { IrohRelayServer.Custom(it.url) } ?: IrohRelayServer.Public,
+            others = listOfNotNull(IrohRelayServer.Public.takeIf { current != null }) +
                 saved.others.map { IrohRelayServer.Custom(it.url) }
         )
     }
@@ -116,7 +117,7 @@ class IrohRelaysRepositoryImpl @Inject constructor(
 
     override suspend fun remove(relayServer: IrohRelayServer): Result<Unit> = catching {
         val url = when (relayServer) {
-            IrohRelayServer.Default -> throw IrohRelayServerException.DefaultCannotBeRemoved()
+            IrohRelayServer.Public -> throw IrohRelayServerException.PublicCannotBeRemoved()
             is IrohRelayServer.Custom -> relayServer.url
         }
         radixConnectPreferences.updateIrohRelays { saved ->
@@ -131,7 +132,7 @@ class IrohRelaysRepositoryImpl @Inject constructor(
     override suspend fun makeCurrent(relayServer: IrohRelayServer): Result<Unit> = catching {
         radixConnectPreferences.updateIrohRelays { saved ->
             val newCurrent = when (relayServer) {
-                IrohRelayServer.Default -> null
+                IrohRelayServer.Public -> null
                 is IrohRelayServer.Custom -> IrohRelay(relayServer.url)
             }
             when {

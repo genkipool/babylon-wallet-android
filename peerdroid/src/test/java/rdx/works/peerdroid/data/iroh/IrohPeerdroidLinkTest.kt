@@ -5,8 +5,11 @@ import com.radixdlt.sargon.PublicKey
 import com.radixdlt.sargon.Signature
 import com.radixdlt.sargon.annotation.UsesSampleValues
 import com.radixdlt.sargon.samples.sample
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -21,9 +24,11 @@ import org.junit.Test
 import rdx.works.peerdroid.data.PeerdroidLink
 import rdx.works.peerdroid.data.fakes.FakeIrohConnector
 import rdx.works.peerdroid.data.fakes.FakeIrohSessionFactory
+import rdx.works.peerdroid.data.fakes.FakeNetworkChangeMonitor
 import rdx.works.peerdroid.data.fakes.FakeTransportSettings
 import rdx.works.peerdroid.data.fakes.transportProfile
 import rdx.works.peerdroid.domain.ConnectionIdHolder
+import rdx.works.peerdroid.domain.DataChannelWrapperEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import java.util.concurrent.TimeoutException
 import kotlin.time.Duration
@@ -108,6 +113,69 @@ class IrohPeerdroidLinkTest {
     }
 
     @Test
+    fun `a message received while linking is handed to the incoming messages of the link`() = runTest {
+        val sut = link()
+        // The linking session stays open until the connector extension's message arrived on it.
+        val messageSent = CompletableDeferred<Unit>()
+
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener { id ->
+                messageSent.await()
+                sut.sendMessage(id, linkClient)
+            })
+        }
+        runCurrent()
+        val session = factory.sessions.single()
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        session.emit(IrohEvent.Message(DAPP_REQUEST))
+        messageSent.complete(Unit)
+
+        assertTrue(result.await().isSuccess)
+        assertEquals(listOf(connectionId to DAPP_REQUEST), irohConnector.deliveredMessages)
+    }
+
+    @Test
+    fun `a message received while linking reaches the incoming messages of the connector`() = runTest {
+        val connector = IrohPeerdroidConnector(
+            sessionFactory = factory,
+            settings = settings,
+            networkChangeMonitor = FakeNetworkChangeMonitor(),
+            applicationScope = backgroundScope,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+        val received = mutableListOf<DataChannelWrapperEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            connector.dataChannelMessagesFromRemoteClients.toList(received)
+        }
+        val sut = IrohPeerdroidLink(
+            sessionFactory = factory,
+            irohConnector = connector,
+            settings = settings,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+        )
+
+        val messageSent = CompletableDeferred<Unit>()
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener { id ->
+                messageSent.await()
+                sut.sendMessage(id, linkClient)
+            })
+        }
+        runCurrent()
+        val linkingSession = factory.sessions.single()
+        linkingSession.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        linkingSession.emit(IrohEvent.Message(DAPP_REQUEST))
+        messageSent.complete(Unit)
+        assertTrue(result.await().isSuccess)
+        runCurrent()
+
+        assertEquals(
+            listOf(DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(p2pLink), DAPP_REQUEST)),
+            received
+        )
+    }
+
+    @Test
     fun `the regular session of the link is paused while linking`() = runTest {
         val sut = link()
 
@@ -185,5 +253,9 @@ class IrohPeerdroidLinkTest {
         val result = sut.sendMessage(connectionId, linkClient)
 
         assertTrue(result.exceptionOrNull() is MessageNotSentException)
+    }
+
+    companion object {
+        private const val DAPP_REQUEST = """{"interactionId":"1"}"""
     }
 }

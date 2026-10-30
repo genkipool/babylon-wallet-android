@@ -89,7 +89,7 @@ class IrohPeerdroidConnectorTest {
     }
 
     @Test
-    fun `an unusable configured relay falls back to the default relay`() = runTest {
+    fun `an unusable configured relay falls back to the public relays`() = runTest {
         val sut = connector(relayUrl = "ftp://relay.example.com")
 
         sut.connectToConnectorExtension(transportProfile, passwordA)
@@ -98,7 +98,7 @@ class IrohPeerdroidConnectorTest {
     }
 
     @Test
-    fun `a relay that cannot be validated falls back to the default relay instead of failing`() = runTest {
+    fun `a relay that cannot be validated falls back to the public relays instead of failing`() = runTest {
         factory.validationError = IllegalStateException("the radix-connect-iroh native library is not available")
         val sut = connector(relayUrl = "https://relay.example.com")
 
@@ -456,6 +456,7 @@ class IrohPeerdroidConnectorTest {
 
         assertEquals(PeerConnectionStatus.OPEN, diagnostics.status)
         val session = requireNotNull(diagnostics.session)
+        assertTrue(session.usesPublicRelays)
         assertEquals(IrohPath.DIRECT, session.path)
         assertEquals(42L, session.rttMs)
         assertTrue(session.isRelayConnected)
@@ -489,6 +490,20 @@ class IrohPeerdroidConnectorTest {
         val lastError = requireNotNull(sut.diagnostics(idA).lastError)
         assertTrue(lastError.startsWith("send: "))
         assertFalse(lastError.contains("secret"))
+    }
+
+    @Test
+    fun `a message taken by the linking session is handed over once somebody collects the messages`() = runTest {
+        val sut = connector()
+
+        sut.deliverReceivedMessage(idA, "{\"interactionId\":\"1\"}")
+        runCurrent()
+        assertTrue(received.isEmpty())
+
+        collector = collectingJob(sut)
+        runCurrent()
+
+        assertEquals(listOf(DataChannelWrapperEvent.MessageFromRemoteConnectionId(idA, "{\"interactionId\":\"1\"}")), received)
     }
 
     @Test

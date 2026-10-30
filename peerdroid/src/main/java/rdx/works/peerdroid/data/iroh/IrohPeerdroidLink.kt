@@ -93,7 +93,7 @@ internal class IrohPeerdroidLink(
     ): Result<Unit> = coroutineScope {
         val isConnected = CompletableDeferred<Boolean>()
         // The one reader of the session's events, until the session is shut down.
-        launch { readEvents(session.handle, isConnected) }
+        launch { readEvents(session, isConnected) }
         try {
             completeLinkingOnceConnected(session, isConnected, connectionListener)
         } finally {
@@ -125,17 +125,21 @@ internal class IrohPeerdroidLink(
 
     private fun Throwable.describe(): String = "${javaClass.simpleName} ${message.orEmpty()}".trim()
 
-    // Completes [isConnected] with true once connected, or with false if the session ends first. The pairing popup
-    // sends nothing but the connection itself, so any message is ignored.
-    private suspend fun readEvents(handle: IrohSessionHandle, isConnected: CompletableDeferred<Boolean>) {
+    // Completes [isConnected] with true once connected, or with false if the session ends first. A message taken here
+    // is confirmed to the connector extension (e.g. a dApp request sent right after the linking, on this connection):
+    // it goes to the incoming messages of the link like any other, never dropped.
+    private suspend fun readEvents(session: LinkingSession, isConnected: CompletableDeferred<Boolean>) {
         runCatchingCancellable {
-            var event = handle.nextEvent()
+            var event = session.handle.nextEvent()
             while (event != null) {
-                when {
-                    event is IrohEvent.StateChanged && event.status == IrohConnectionStatus.CONNECTED -> isConnected.complete(true)
-                    event is IrohEvent.Message -> Timber.tag(LOG_TAG).w("🧊 ignoring a message received while linking")
+                when (event) {
+                    is IrohEvent.StateChanged -> if (event.status == IrohConnectionStatus.CONNECTED) isConnected.complete(true)
+                    is IrohEvent.Message -> irohConnector.deliverReceivedMessage(
+                        connectionId = ConnectionIdHolder(session.connectionId),
+                        message = event.message
+                    )
                 }
-                event = handle.nextEvent()
+                event = session.handle.nextEvent()
             }
         }
         isConnected.complete(false)

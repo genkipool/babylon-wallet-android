@@ -48,7 +48,7 @@ class RadixConnectPreferencesImplTest {
     }
 
     @Test
-    fun `nothing stored means the automatic transport and the default relay`() = runBlocking {
+    fun `nothing stored means the automatic transport and the public relays`() = runBlocking {
         assertEquals(RadixConnectTransport.AUTOMATIC, sut.transport.first())
         assertEquals(SavedIrohRelays(), sut.irohRelays.first())
         assertTrue(sut.irohCapableConnectionIds.first().isEmpty())
@@ -91,7 +91,33 @@ class RadixConnectPreferencesImplTest {
     }
 
     @Test
-    fun `unreadable relays fall back to the default relay`() = runBlocking {
+    fun `the relay that used to be the default becomes the public relays`() = runBlocking {
+        sut.updateIrohRelays {
+            SavedIrohRelays(
+                current = IrohRelay("https://euc1-1.relay.n0.iroh.link./"),
+                others = listOf(IrohRelay("https://relay.example.com"))
+            )
+        }
+
+        assertEquals(SavedIrohRelays(others = listOf(IrohRelay("https://relay.example.com"))), sut.irohRelays.first())
+    }
+
+    @Test
+    fun `the relay that used to be the default is recognised without its trailing dot`() = runBlocking {
+        sut.updateIrohRelays { SavedIrohRelays(current = IrohRelay("https://euc1-1.relay.n0.iroh.link/")) }
+
+        assertEquals(SavedIrohRelays(), sut.irohRelays.first())
+    }
+
+    @Test
+    fun `the single relay of development builds that was the default becomes the public relays`() = runBlocking {
+        dataStore.edit { it[RadixConnectPreferencesImpl.KEY_LEGACY_IROH_RELAY_URL] = "https://euc1-1.relay.n0.iroh.link./" }
+
+        assertEquals(SavedIrohRelays(), sut.irohRelays.first())
+    }
+
+    @Test
+    fun `unreadable relays fall back to the public relays`() = runBlocking {
         dataStore.edit { it[RadixConnectPreferencesImpl.KEY_IROH_RELAYS] = "{not json" }
 
         assertEquals(SavedIrohRelays(), sut.irohRelays.first())

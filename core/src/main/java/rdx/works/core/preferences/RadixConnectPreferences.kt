@@ -91,14 +91,27 @@ class RadixConnectPreferencesImpl @Inject constructor(
         dataStore.edit { preferences -> preferences.remove(KEY_IROH_CAPABLE_CONNECTION_IDS) }
     }
 
-    // Development builds stored a single custom relay URL: it becomes the current relay.
+    // Development builds stored a single custom relay URL: it becomes the current relay. The single relay that used to
+    // be the built-in default became n0's public relays (no current relay).
     private fun Preferences.irohRelays(): SavedIrohRelays {
         val stored = this[KEY_IROH_RELAYS] ?: return SavedIrohRelays(
             current = this[KEY_LEGACY_IROH_RELAY_URL]?.trim()?.takeIf { it.isNotEmpty() }?.let { IrohRelay(url = it) }
-        )
-        // Unreadable (corrupted) relays fall back to the default relay rather than break Radix Connect.
-        return runCatching { json.decodeFromString(SavedIrohRelays.serializer(), stored) }.getOrElse { SavedIrohRelays() }
+        ).withoutLegacyDefaultRelay()
+        // Unreadable (corrupted) relays fall back to the public relays rather than break Radix Connect.
+        return runCatching { json.decodeFromString(SavedIrohRelays.serializer(), stored) }
+            .getOrElse { SavedIrohRelays() }
+            .withoutLegacyDefaultRelay()
     }
+
+    private fun SavedIrohRelays.withoutLegacyDefaultRelay(): SavedIrohRelays =
+        if (current != null && current.url.normalizedRelayUrl() == LEGACY_DEFAULT_RELAY_URL.normalizedRelayUrl()) {
+            copy(current = null)
+        } else {
+            this
+        }
+
+    // The legacy default was written with and without its trailing "./".
+    private fun String.normalizedRelayUrl(): String = trim().trimEnd('/').trimEnd('.').lowercase()
 
     private fun MutablePreferences.updateIrohCapableConnectionIds(transform: (Set<String>) -> Set<String>) {
         val updated = transform(this[KEY_IROH_CAPABLE_CONNECTION_IDS].orEmpty())
@@ -116,5 +129,8 @@ class RadixConnectPreferencesImpl @Inject constructor(
 
         // The single relay URL stored by development builds.
         val KEY_LEGACY_IROH_RELAY_URL = stringPreferencesKey("iroh_relay_url")
+
+        // The single relay used by default before n0's public relays (with address lookup) became the default.
+        const val LEGACY_DEFAULT_RELAY_URL = "https://euc1-1.relay.n0.iroh.link./"
     }
 }

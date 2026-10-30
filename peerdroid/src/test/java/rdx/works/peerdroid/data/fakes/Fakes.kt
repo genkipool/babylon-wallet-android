@@ -189,7 +189,8 @@ internal class FakeIrohSession(
     var lastError: String? = null
 
     override fun diagnostics(): IrohSessionDiagnostics = IrohSessionDiagnostics(
-        relayUrl = relayUrl ?: FakeIrohSessionFactory.DEFAULT_RELAY,
+        relayUrl = relayUrl ?: FakeIrohSessionFactory.PUBLIC_RELAY,
+        usesPublicRelays = relayUrl == null,
         isRelayConnected = true,
         relayError = null,
         path = if (isConnected) IrohPath.DIRECT else null,
@@ -227,7 +228,7 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
 
     fun activeSessions() = sessions.filterNot { it.isShutDown }
 
-    override fun defaultRelayUrl(): String = DEFAULT_RELAY
+    override fun publicRelayUrls(): List<String> = listOf(PUBLIC_RELAY)
 
     override fun validateRelayUrl(relayUrl: String): String? {
         validationError?.let { throw it }
@@ -240,7 +241,7 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
     }
 
     companion object {
-        const val DEFAULT_RELAY = "https://default.relay.example.com"
+        const val PUBLIC_RELAY = "https://public.relay.example.com"
     }
 }
 
@@ -260,6 +261,11 @@ internal class FakeIrohConnector(
 
     val pausedIds = mutableListOf<String>()
     val resumedIds = mutableListOf<String>()
+    val deliveredMessages = mutableListOf<Pair<String, String>>()
+
+    override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
+        deliveredMessages += connectionId.id to message
+    }
 
     override suspend fun <T> withSessionPaused(connectionId: ConnectionIdHolder, block: suspend () -> T): T {
         pausedIds += connectionId.id

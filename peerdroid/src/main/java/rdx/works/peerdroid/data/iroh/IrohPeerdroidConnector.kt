@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -60,6 +61,13 @@ internal interface IrohConnector : PeerdroidConnector {
      * deleted or the connector terminated in the meantime.
      */
     suspend fun <T> withSessionPaused(connectionId: ConnectionIdHolder, block: suspend () -> T): T
+
+    /**
+     * Hands over a [message] another session of the link [connectionId] (the linking session) took, hence confirmed
+     * to the connector extension, exactly like a message of the regular session: the extension will not send it
+     * again, so it must not be dropped.
+     */
+    fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String)
 }
 
 /**
@@ -149,6 +157,19 @@ internal class IrohPeerdroidConnector(
     override val peerConnectionStatus: Flow<Map<String, PeerConnectionStatus>> = status.asStateFlow()
 
     override val dataChannelMessagesFromRemoteClients: SharedFlow<DataChannelWrapperEvent> = messages.asSharedFlow()
+
+    // Messages taken by other sessions (linking), handed over in order by a single coroutine.
+    private val receivedElsewhere = Channel<DataChannelWrapperEvent>(Channel.UNLIMITED)
+
+    init {
+        applicationScope.launch(ioDispatcher) {
+            for (event in receivedElsewhere) {
+                // Confirmed already: wait for a collector rather than drop it.
+                messages.subscriptionCount.first { count -> count > 0 }
+                messages.emit(event)
+            }
+        }
+    }
 
     override suspend fun connectToConnectorExtension(
         p2pTransportProfile: P2pTransportProfile,
@@ -250,6 +271,14 @@ internal class IrohPeerdroidConnector(
             status = status.value[connectionId.id],
             lastError = sessionDiagnostics?.lastError ?: lastErrors[connectionId],
             session = sessionDiagnostics
+        )
+    }
+
+    override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
+        // The size only: never the contents.
+        Timber.i("🧊 ${connectionId.shortId} handing over a message (${message.length} chars) received while linking")
+        receivedElsewhere.trySend(
+            DataChannelWrapperEvent.MessageFromRemoteConnectionId(connectionIdHolder = connectionId, messageInJsonString = message)
         )
     }
 
