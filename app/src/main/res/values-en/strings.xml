@@ -1303,6 +1303,14 @@ Code: %s</string>
   <string name="preferences_radixConnect_diagnostics_title">Diagnostics</string>
   <string name="preferences_radixConnect_diagnostics_empty">No connector is being connected</string>
   <string name="preferences_radixConnect_diagnostics_copy">Copy Diagnostics</string>
+  <string name="preferences_radixConnect_servers_title">Signaling Servers</string>
+  <string name="preferences_radixConnect_servers_lead">The servers each Radix Connect transport uses. Only the ones of the connection method chosen in Radix Connect are shown.</string>
+  <string name="preferences_radixConnect_servers_iroh">iroh</string>
+  <string name="preferences_radixConnect_servers_iroh_subtitle">Relay servers for iroh connections</string>
+  <string name="preferences_radixConnect_servers_webRtc">WebRTC</string>
+  <string name="preferences_radixConnect_servers_webRtc_subtitle">Signaling servers and ICE profiles for WebRTC</string>
+  <string name="preferences_radixConnect_diagnostics_connectors">Connectors</string>
+  <string name="preferences_radixConnect_diagnostics_subtitle">How each connector is connecting right now</string>
   <string name="addressBook_title">Address Book</string>
   <string name="addressBook_subtitle">Save addresses with names for easy access</string>
   <string name="addressBook_emptyState">No saved addresses yet</string>

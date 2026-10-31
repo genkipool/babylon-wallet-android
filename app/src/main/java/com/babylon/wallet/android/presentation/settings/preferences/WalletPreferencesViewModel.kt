@@ -174,8 +174,8 @@ data class WalletPreferencesUiState(
                 ),
                 PreferencesUiItem.AdvancedSection,
                 PreferencesUiItem.Preference(SettingsItem.WalletPreferences.Gateways),
-                PreferencesUiItem.Preference(SettingsItem.WalletPreferences.SignalingServers),
                 PreferencesUiItem.Preference(SettingsItem.WalletPreferences.RadixConnect(RadixConnectTransport.DEFAULT)),
+                PreferencesUiItem.Preference(SettingsItem.WalletPreferences.SignalingServers),
                 PreferencesUiItem.Preference(SettingsItem.WalletPreferences.RelayServices),
                 PreferencesUiItem.Preference(SettingsItem.WalletPreferences.TokenPriceServices),
                 PreferencesUiItem.Preference(SettingsItem.WalletPreferences.DeveloperMode(false))

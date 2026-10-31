@@ -14,6 +14,11 @@ import androidx.navigation.navArgument
 import com.babylon.wallet.android.data.repository.radixconnect.IrohRelayServer
 
 private const val ROUTE_RADIX_CONNECT_SETTINGS = "radix_connect_settings_route"
+private const val ROUTE_TRANSPORT_SERVERS = "radix_connect_transport_servers_route"
+private const val ROUTE_IROH_RELAY_SERVERS = "iroh_relay_servers_route"
+private const val ARG_DIAGNOSED_TRANSPORT = "arg_diagnosed_transport"
+private const val DESTINATION_DIAGNOSTICS = "radix_connect_diagnostics_route"
+private const val ROUTE_DIAGNOSTICS = "$DESTINATION_DIAGNOSTICS/{$ARG_DIAGNOSED_TRANSPORT}"
 
 internal const val ARG_IROH_RELAY_URL = "arg_iroh_relay_url"
 internal const val ARG_IROH_RELAY_IS_PUBLIC = "arg_iroh_relay_is_public"
@@ -44,6 +49,22 @@ fun NavController.radixConnectSettings() {
     }
 }
 
+fun NavController.transportServers() {
+    navigate(ROUTE_TRANSPORT_SERVERS) {
+        launchSingleTop = true
+    }
+}
+
+fun NavController.irohRelayServers() {
+    navigate(ROUTE_IROH_RELAY_SERVERS) {
+        launchSingleTop = true
+    }
+}
+
+fun NavController.radixConnectDiagnostics(transport: DiagnosedTransport) {
+    navigate("$DESTINATION_DIAGNOSTICS/${transport.name}")
+}
+
 fun NavController.irohRelayServerDetails(relayServer: IrohRelayServer?) {
     val url = (relayServer as? IrohRelayServer.Custom)?.url?.let { Uri.encode(it) }.orEmpty()
     val isPublic = relayServer == IrohRelayServer.Public
@@ -51,9 +72,7 @@ fun NavController.irohRelayServerDetails(relayServer: IrohRelayServer?) {
 }
 
 fun NavGraphBuilder.radixConnectSettings(
-    onBackClick: () -> Unit,
-    onRelayServerClick: (IrohRelayServer) -> Unit,
-    onAddRelayServerClick: () -> Unit
+    onBackClick: () -> Unit
 ) {
     composable(
         route = ROUTE_RADIX_CONNECT_SETTINGS,
@@ -64,9 +83,74 @@ fun NavGraphBuilder.radixConnectSettings(
     ) {
         RadixConnectSettingsScreen(
             viewModel = hiltViewModel(),
+            onBackClick = onBackClick
+        )
+    }
+}
+
+/** Signaling Servers: the transports' servers, iroh then WebRTC, as the connection method uses them. */
+fun NavGraphBuilder.transportServers(
+    onBackClick: () -> Unit,
+    onIrohClick: () -> Unit,
+    onWebRtcClick: () -> Unit
+) {
+    composable(
+        route = ROUTE_TRANSPORT_SERVERS,
+        enterTransition = { slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left) },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right) }
+    ) {
+        TransportServersScreen(
+            viewModel = hiltViewModel(),
+            onBackClick = onBackClick,
+            onIrohClick = onIrohClick,
+            onWebRtcClick = onWebRtcClick
+        )
+    }
+}
+
+fun NavGraphBuilder.irohRelayServers(
+    onBackClick: () -> Unit,
+    onRelayServerClick: (IrohRelayServer) -> Unit,
+    onAddRelayServerClick: () -> Unit,
+    onDiagnosticsClick: () -> Unit
+) {
+    composable(
+        route = ROUTE_IROH_RELAY_SERVERS,
+        enterTransition = { slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left) },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right) }
+    ) {
+        IrohRelayServersScreen(
+            viewModel = hiltViewModel(),
             onBackClick = onBackClick,
             onRelayServerClick = onRelayServerClick,
-            onAddRelayServerClick = onAddRelayServerClick
+            onAddRelayServerClick = onAddRelayServerClick,
+            onDiagnosticsClick = onDiagnosticsClick
+        )
+    }
+}
+
+fun NavGraphBuilder.radixConnectDiagnostics(
+    onBackClick: () -> Unit
+) {
+    composable(
+        route = ROUTE_DIAGNOSTICS,
+        arguments = listOf(navArgument(ARG_DIAGNOSED_TRANSPORT) { type = NavType.StringType }),
+        enterTransition = { slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Left) },
+        exitTransition = { ExitTransition.None },
+        popEnterTransition = { EnterTransition.None },
+        popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Right) }
+    ) { entry ->
+        val transport = entry.arguments?.getString(ARG_DIAGNOSED_TRANSPORT)
+            ?.let { name -> DiagnosedTransport.entries.firstOrNull { it.name == name } }
+            ?: DiagnosedTransport.IROH
+        RadixConnectDiagnosticsScreen(
+            viewModel = hiltViewModel(),
+            transport = transport,
+            onBackClick = onBackClick
         )
     }
 }

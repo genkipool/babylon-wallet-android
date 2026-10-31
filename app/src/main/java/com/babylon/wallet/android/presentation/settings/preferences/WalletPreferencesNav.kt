@@ -18,8 +18,12 @@ import com.babylon.wallet.android.presentation.settings.preferences.assetshiding
 import com.babylon.wallet.android.presentation.settings.preferences.depositguarantees.depositGuaranteesScreen
 import com.babylon.wallet.android.presentation.settings.preferences.entityhiding.hiddenEntitiesScreen
 import com.babylon.wallet.android.presentation.settings.preferences.gateways.GatewaysScreen
+import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.DiagnosedTransport
 import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.irohRelayServerDetails
+import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.irohRelayServers
+import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.radixConnectDiagnostics
 import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.radixConnectSettings
+import com.babylon.wallet.android.presentation.settings.preferences.radixconnect.transportServers
 import com.babylon.wallet.android.presentation.settings.preferences.rs.relayServices
 import com.babylon.wallet.android.presentation.settings.preferences.ss.details.signalingServerDetails
 import com.babylon.wallet.android.presentation.settings.preferences.ss.list.signalingServers
@@ -63,6 +67,20 @@ fun NavGraphBuilder.preferencesNavGraph(
         themeSelection {
             navController.popBackStack()
         }
+        transportServers(
+            onBackClick = navController::popBackStack,
+            onIrohClick = { navController.irohRelayServers() },
+            onWebRtcClick = { navController.signalingServers() }
+        )
+        irohRelayServers(
+            onBackClick = navController::popBackStack,
+            onRelayServerClick = { relayServer -> navController.irohRelayServerDetails(relayServer) },
+            onAddRelayServerClick = { navController.irohRelayServerDetails(null) },
+            onDiagnosticsClick = { navController.radixConnectDiagnostics(DiagnosedTransport.IROH) }
+        )
+        radixConnectDiagnostics(
+            onBackClick = navController::popBackStack
+        )
         signalingServers(
             onBackClick = navController::popBackStack,
             onServerClick = {
@@ -70,15 +88,14 @@ fun NavGraphBuilder.preferencesNavGraph(
             },
             onAddServerClick = {
                 navController.signalingServerDetails(null)
-            }
+            },
+            onDiagnosticsClick = { navController.radixConnectDiagnostics(DiagnosedTransport.WEBRTC) }
         )
         signalingServerDetails(
             onBackClick = navController::popBackStack
         )
         radixConnectSettings(
-            onBackClick = navController::popBackStack,
-            onRelayServerClick = { relayServer -> navController.irohRelayServerDetails(relayServer) },
-            onAddRelayServerClick = { navController.irohRelayServerDetails(null) }
+            onBackClick = navController::popBackStack
         )
         irohRelayServerDetails(
             onBackClick = navController::popBackStack
@@ -145,7 +162,7 @@ fun NavGraphBuilder.walletPreferencesScreen(
                     }
 
                     SettingsItem.WalletPreferences.SignalingServers -> {
-                        navController.signalingServers()
+                        navController.transportServers()
                     }
 
                     is SettingsItem.WalletPreferences.RadixConnect -> {

@@ -187,7 +187,7 @@ sealed interface SettingsItem {
                 DepositGuarantees -> DSR.ic_filter_list
                 AddressBook -> DSR.ic_address_book
                 SignalingServers -> DSR.ic_sensors
-                is RadixConnect -> DSR.ic_radix_connect
+                is RadixConnect -> DSR.ic_radix_connect_small
                 RelayServices -> DSR.ic_sensors
                 TokenPriceServices -> DSR.ic_token_price_services
                 is DeveloperMode -> DSR.ic_developer_mode
