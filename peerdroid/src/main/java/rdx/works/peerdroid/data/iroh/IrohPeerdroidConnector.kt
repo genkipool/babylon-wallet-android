@@ -335,6 +335,7 @@ internal class IrohPeerdroidConnector(
     // the QUIC idle timeout (the process was frozen): like a network change, it makes every session check its
     // connection at once and redial if it is dead.
     override fun onAppForeground() {
+        tellPresence(inBackground = false)
         val now = monotonicMillis()
         links.forEach { (connectionId, link) ->
             if (link.session != null || link.isStoppedForBackground) foregroundSince[connectionId] = now
@@ -348,7 +349,18 @@ internal class IrohPeerdroidConnector(
     }
 
     override fun onAppBackground() {
+        tellPresence(inBackground = true)
         backgroundStop.onAppBackground()
+    }
+
+    // Whether the app is in the background, as the connectors are told: on every change, and by every session started
+    // meanwhile. A connector asking several wallets then gives a request to the one the person opens.
+    @Volatile
+    private var appInBackground = false
+
+    private fun tellPresence(inBackground: Boolean) {
+        appInBackground = inBackground
+        sessions.values.forEach { session -> runCatching { session.handle.setInBackground(inBackground) } }
     }
 
     override fun deliverReceivedMessage(connectionId: ConnectionIdHolder, message: String) {
@@ -506,6 +518,8 @@ internal class IrohPeerdroidConnector(
         )
         link.session = session
         sessions[connectionId] = session
+        // A session started while the app is in the background (within its grace period) says so on connecting.
+        if (appInBackground) runCatching { handle.setInBackground(true) }
         setStatus(connectionId, PeerConnectionStatus.CLOSED)
         session.eventsJob = applicationScope.launch(ioDispatcher) { readEvents(link, session) }
         val relay = relayUrl ?: "public relays"

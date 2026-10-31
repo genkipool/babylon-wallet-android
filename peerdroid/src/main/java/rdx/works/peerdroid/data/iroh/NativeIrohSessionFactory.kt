@@ -108,6 +108,8 @@ private class NativeIrohSessionHandle(
 
     override fun status(): IrohConnectionStatus = session.state().toIrohConnectionStatus()
 
+    override fun setInBackground(inBackground: Boolean) = session.setInBackground(inBackground)
+
     // The library holds no secrets in there; its errors may carry IP addresses, which are removed.
     override fun diagnostics(): IrohSessionDiagnostics = session.diagnostics().let { diagnostics ->
         IrohSessionDiagnostics(

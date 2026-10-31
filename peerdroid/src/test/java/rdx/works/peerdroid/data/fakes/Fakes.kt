@@ -168,6 +168,8 @@ internal class FakeIrohSession(
     var currentStatus = IrohConnectionStatus.CONNECTING
     var isShutDown = false
     var networkChangedCount = 0
+    // What the connector was last told of the app (`setInBackground`).
+    var toldInBackground = false
     var sendError: Exception? = null
     val sentMessages = mutableListOf<String>()
 
@@ -193,6 +195,10 @@ internal class FakeIrohSession(
             currentStatus = event.status
         }
         events.trySend(event)
+    }
+
+    override fun setInBackground(inBackground: Boolean) {
+        toldInBackground = inBackground
     }
 
     override suspend fun nextEvent(): IrohEvent? {

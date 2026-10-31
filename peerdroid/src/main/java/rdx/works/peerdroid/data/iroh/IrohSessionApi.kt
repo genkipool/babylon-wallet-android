@@ -75,6 +75,13 @@ internal interface IrohSessionHandle {
     suspend fun networkChanged()
 
     /**
+     * Tells the connector whether the app is in the background, now and on every later connection: a connector
+     * racing several wallets for one request then sends it to the one the person opens, not to this one while it
+     * is only still connected after the app went to the background. Best effort.
+     */
+    fun setInBackground(inBackground: Boolean)
+
+    /**
      * Closes the connection (telling the peer) and frees the native resources. Idempotent.
      */
     suspend fun shutdownAndClose()

@@ -668,6 +668,25 @@ class IrohPeerdroidConnectorTest {
     }
 
     @Test
+    fun `the connectors are told whether the app is in the background`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        assertFalse(factory.sessions.single().toldInBackground)
+
+        sut.onAppBackground()
+        assertTrue(factory.sessions.single().toldInBackground)
+        // A session started meanwhile says so too.
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        runCurrent()
+        assertTrue(factory.sessions.all { it.toldInBackground })
+
+        sut.onAppForeground()
+        runCurrent()
+        assertTrue(factory.sessions.none { it.toldInBackground })
+    }
+
+    @Test
     fun `coming back within the grace period stops nothing`() = runTest {
         val sut = connector()
         sut.connectToConnectorExtension(transportProfile, passwordA)
