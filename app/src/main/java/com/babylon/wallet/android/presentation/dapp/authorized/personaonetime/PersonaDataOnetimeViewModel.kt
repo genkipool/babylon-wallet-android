@@ -41,10 +41,15 @@ class PersonaDataOnetimeViewModel @Inject constructor(
         viewModelScope.launch {
             getProfileUseCase.flow.map { it.activePersonasOnCurrentNetwork }.collect { personas ->
                 _state.update { state ->
+                    // The persona chosen stays chosen when the profile changes (the person added the
+                    // missing data, say), and whether it can be shared is decided again.
+                    val selected = state.personaListToDisplay.firstOrNull { it.selected }?.persona?.address
+                    val updated = personas.map {
+                        PersonaUiModel(it, selected = it.address == selected, requiredPersonaFields = args.requiredPersonaFields)
+                    }.toImmutableList()
                     state.copy(
-                        personaListToDisplay = personas.map {
-                            PersonaUiModel(it, requiredPersonaFields = args.requiredPersonaFields)
-                        }.toImmutableList()
+                        personaListToDisplay = updated,
+                        continueButtonEnabled = updated.any { it.selected && it.hasRequiredData }
                     )
                 }
             }
@@ -55,7 +60,13 @@ class PersonaDataOnetimeViewModel @Inject constructor(
         val updatedPersonas = state.value.personaListToDisplay.map {
             it.copy(selected = it.persona.address == persona.address)
         }.toPersistentList()
-        _state.update { it.copy(personaListToDisplay = updatedPersonas, continueButtonEnabled = true) }
+        // Only a persona with all the data asked for can be shared: the others show what is missing.
+        _state.update {
+            it.copy(
+                personaListToDisplay = updatedPersonas,
+                continueButtonEnabled = updatedPersonas.any { persona -> persona.selected && persona.hasRequiredData }
+            )
+        }
     }
 
     fun onCreatePersona() {
