@@ -191,7 +191,7 @@ class PeerdroidClientImpl @Inject constructor(
         val link = connectorLogId(remoteConnectorId)
         return when {
             isLinkRemoved(messageInJsonString) -> {
-                Timber.tag(LOG_TAG).i("🤖 $link the connector extension removed the link")
+                Timber.tag(LOG_TAG).i("🤖 $link the connector removed the link")
                 IncomingMessage.LinkRemoved(remoteConnectorId)
             }
 

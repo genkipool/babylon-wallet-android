@@ -33,6 +33,8 @@ class LinkRemovalNotifier @Inject constructor(
 
     internal var retryDelay: Duration = RETRY_DELAY
 
+    internal var deliveryGrace: Duration = DELIVERY_GRACE
+
     private val linkRemovedMessage: String by lazy {
         json.encodeToString<ConnectorExtensionExchangeInteraction>(ConnectorExtensionExchangeInteraction.LinkRemoved)
     }
@@ -57,7 +59,10 @@ class LinkRemovalNotifier @Inject constructor(
             peerdroidClient.isConnectionOpen(link.connectorId).first { it }
             val sent = peerdroidClient.sendMessage(link.connectorId, linkRemovedMessage)
             if (sent.isSuccess) {
-                Timber.tag(LOG_TAG).i("🤖 $logId the connector extension was told that the link was removed")
+                Timber.tag(LOG_TAG).i("🤖 $logId the connector was told that the link was removed")
+                // Over WebRTC "sent" is not "received": the connection stays up a moment, so that the
+                // message arrives before deleting the connector closes it.
+                delay(deliveryGrace)
                 finish(link)
                 return
             }
@@ -83,9 +88,9 @@ class LinkRemovalNotifier @Inject constructor(
         }
         return p2PLinksRepository.removeP2PLinkRemovedByConnector(connectorId).also { removed ->
             if (removed != null) {
-                Timber.tag(LOG_TAG).i("🤖 $logId removed, as the connector extension forgot this wallet")
+                Timber.tag(LOG_TAG).i("🤖 $logId removed, as its connector forgot this wallet")
             } else {
-                Timber.tag(LOG_TAG).w("🤖 $logId the connector extension removed a link that is not linked here")
+                Timber.tag(LOG_TAG).w("🤖 $logId the connector removed a link that is not linked here")
             }
         }
     }
@@ -100,5 +105,6 @@ class LinkRemovalNotifier @Inject constructor(
     private companion object {
         const val LOG_TAG = "RadixConnect"
         val RETRY_DELAY = 5.seconds
+        val DELIVERY_GRACE = 3.seconds
     }
 }

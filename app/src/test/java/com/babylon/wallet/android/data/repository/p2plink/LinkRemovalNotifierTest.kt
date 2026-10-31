@@ -69,6 +69,10 @@ class LinkRemovalNotifierTest {
         runCurrent()
 
         assertEquals(listOf(retiredLink.connectorId to """{"discriminator":"linkRemoved"}"""), sent)
+        // The connection stays up a moment, so that the message arrives before it is closed.
+        coVerify(exactly = 0) { peerdroidClient.deleteLink(any()) }
+        advanceTimeBy(3.seconds.inWholeMilliseconds + 1)
+        runCurrent()
         coVerify { peerdroidClient.deleteLink(password) }
         coVerify { retiredP2PLinksRepository.forget(retiredLink.connectorId) }
         assertTrue(delivery.isCompleted)
@@ -87,8 +91,10 @@ class LinkRemovalNotifierTest {
 
         advanceTimeBy(5.seconds.inWholeMilliseconds + 1)
         runCurrent()
-
         assertEquals(2, sent.size)
+        advanceTimeBy(3.seconds.inWholeMilliseconds + 1)
+        runCurrent()
+
         coVerify { peerdroidClient.deleteLink(password) }
         assertTrue(delivery.isCompleted)
     }
