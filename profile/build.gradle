@@ -13,7 +13,9 @@ android {
     defaultConfig {
         minSdk rootProject.ext.minSdk
         targetSdk rootProject.ext.targetSdk
-        missingDimensionStrategy 'version', 'full'
+        // core's "full" flavor needs the arculus-android-csdk submodule, and core disables
+        // it without that submodule: then use "light", as the app's light flavor does.
+        missingDimensionStrategy 'version', findProject(':arculus-android-csdk:csdknative') != null ? 'full' : 'light'
     }
 
     buildTypes {
