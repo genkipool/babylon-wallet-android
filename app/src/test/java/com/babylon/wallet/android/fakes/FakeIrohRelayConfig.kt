@@ -17,8 +17,8 @@ class FakeIrohRelayConfig(
     override fun validateRelayUrl(relayUrl: String): String? {
         check(isLibraryAvailable) { "the radix-connect-iroh native library is not available" }
         return when {
-            !relayUrl.startsWith("https://") && !relayUrl.startsWith("http://") -> "the scheme must be https or http"
-            relayUrl.substringAfter("://").isEmpty() -> "the URL has no host"
+            !relayUrl.startsWith("https://") && !relayUrl.startsWith("http://") -> "invalid relay URL: the scheme must be https or http"
+            relayUrl.substringAfter("://").isEmpty() -> "invalid relay URL: the URL has no host"
             else -> null
         }
     }

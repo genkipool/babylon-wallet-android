@@ -17,6 +17,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toPersistentList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
@@ -39,6 +40,9 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
 
     private var validationJob: Job? = null
 
+    // The custom relay servers listed, so that one already there is pointed out while it is typed.
+    private var listedUrls: Set<String> = emptySet()
+
     override fun initialState(): State = State(
         relayServer = relayServer,
         relayUrl = (relayServer as? IrohRelayServer.Custom)?.url.orEmpty()
@@ -46,6 +50,9 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
 
     init {
         irohRelaysRepository.relayServers.onEach { relayServers ->
+            listedUrls = (relayServers.others + relayServers.current)
+                .mapNotNull { (it as? IrohRelayServer.Custom)?.url }
+                .toSet()
             _state.update { state -> state.copy(isCurrent = relayServer != null && relayServers.current == relayServer) }
         }.launchIn(viewModelScope)
 
@@ -67,14 +74,16 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
     }
 
     fun onRelayUrlChanged(value: String) {
-        _state.update { state -> state.copy(relayUrl = value, fieldError = null, isSaveEnabled = false) }
+        // The error and Save stay as they were until this URL is validated: cleared on every key and set again a
+        // moment later, they flickered while typing.
+        _state.update { state -> state.copy(relayUrl = value) }
         validate(value)
     }
 
     fun onSaveClick() {
         // Enabled only once exactly this URL was validated.
         val state = _state.value
-        if (!state.isSaveEnabled) return
+        if (!state.isSaveEnabled || state.validatedUrl != state.relayUrl) return
 
         viewModelScope.launch {
             val result = when (relayServer) {
@@ -121,16 +130,25 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
         if (!_state.value.isLibraryAvailable) return
 
         validationJob = viewModelScope.launch {
+            // Once typing pauses: the URLs on the way to the one meant are not worth an error.
+            delay(VALIDATION_DELAY_MS)
             val result = irohRelaysRepository.validate(relayUrl)
             _state.update { current ->
                 if (current.relayUrl != relayUrl) {
                     current
                 } else {
+                    val ownUrl = (relayServer as? IrohRelayServer.Custom)?.url
                     val validUrl = result.getOrNull()
                     val error = result.exceptionOrNull()
+                    val alreadyAdded = validUrl != null && validUrl != ownUrl && validUrl in listedUrls
                     current.copy(
-                        fieldError = error?.let { it.toFieldError() ?: FieldError.Invalid(it.describe()) },
-                        isSaveEnabled = validUrl != null && validUrl != (relayServer as? IrohRelayServer.Custom)?.url
+                        validatedUrl = relayUrl,
+                        fieldError = when {
+                            error != null -> error.toFieldError() ?: FieldError.Invalid(error.describe())
+                            alreadyAdded -> FieldError.AlreadyAdded
+                            else -> null
+                        },
+                        isSaveEnabled = validUrl != null && validUrl != ownUrl && !alreadyAdded
                     )
                 }
             }
@@ -171,6 +189,8 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
         // n0's public relays, for display.
         val publicRelayUrls: ImmutableList<String>? = null,
         val isCurrent: Boolean = false,
+        // The URL the error and Save are about: Save saves nothing else.
+        val validatedUrl: String? = null,
         val fieldError: FieldError? = null,
         val isSaveEnabled: Boolean = false,
         val showDeleteConfirmation: Boolean = false,
@@ -195,3 +215,5 @@ class IrohRelayServerDetailsViewModel @Inject constructor(
         data object Dismiss : Event
     }
 }
+
+private const val VALIDATION_DELAY_MS = 250L

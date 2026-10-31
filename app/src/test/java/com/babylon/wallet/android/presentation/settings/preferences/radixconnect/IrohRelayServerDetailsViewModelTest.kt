@@ -64,17 +64,53 @@ class IrohRelayServerDetailsViewModelTest : StateViewModelTest<IrohRelayServerDe
     }
 
     @Test
+    fun `while typing the error stays until the new URL is validated`() = runTest {
+        val vm = vm.value
+        advanceUntilIdle()
+        vm.onRelayUrlChanged("h")
+        advanceUntilIdle()
+        val invalid = vm.state.value.fieldError
+        assertTrue(invalid is IrohRelayServerDetailsViewModel.FieldError.Invalid)
+
+        // Each key keeps what was shown, rather than clearing it for a moment.
+        vm.onRelayUrlChanged("ht")
+        assertEquals(invalid, vm.state.value.fieldError)
+        vm.onRelayUrlChanged("https://relay.example.com")
+        assertEquals(invalid, vm.state.value.fieldError)
+
+        advanceUntilIdle()
+        assertNull(vm.state.value.fieldError)
+        assertTrue(vm.state.value.isSaveEnabled)
+    }
+
+    @Test
+    fun `a URL typed after a valid one is not saved before it is validated`() = runTest {
+        val vm = vm.value
+        advanceUntilIdle()
+        vm.onRelayUrlChanged("https://relay.example.com")
+        advanceUntilIdle()
+        vm.onRelayUrlChanged("ftp://relay.example.com")
+
+        vm.onSaveClick()
+        advanceUntilIdle()
+        assertEquals(SavedIrohRelays(), preferences.irohRelaysState.value)
+        assertFalse(vm.state.value.isSaveEnabled)
+    }
+
+    @Test
     fun `a relay server already listed cannot be added again`() = runTest {
         preferences.irohRelaysState.value = SavedIrohRelays(others = listOf(IrohRelay("https://relay.example.com")))
         val vm = vm.value
         advanceUntilIdle()
 
+        // Pointed out as it is typed, not only once saved.
         vm.onRelayUrlChanged("https://relay.example.com")
         advanceUntilIdle()
+        assertEquals(IrohRelayServerDetailsViewModel.FieldError.AlreadyAdded, vm.state.value.fieldError)
+        assertFalse(vm.state.value.isSaveEnabled)
+
         vm.onSaveClick()
         advanceUntilIdle()
-
-        assertEquals(IrohRelayServerDetailsViewModel.FieldError.AlreadyAdded, vm.state.value.fieldError)
         assertEquals(1, preferences.irohRelaysState.value.others.size)
     }
 

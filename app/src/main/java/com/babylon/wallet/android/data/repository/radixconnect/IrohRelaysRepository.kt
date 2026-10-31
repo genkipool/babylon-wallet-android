@@ -87,7 +87,8 @@ class IrohRelaysRepositoryImpl @Inject constructor(
         val error = withContext(defaultDispatcher) {
             if (candidate.isEmpty()) "the URL is empty" else irohRelayConfig.validateRelayUrl(candidate)
         }
-        if (error != null) throw IrohRelayServerException.InvalidUrl(error)
+        // The library's reason starts by saying the URL is invalid, which the message says already.
+        if (error != null) throw IrohRelayServerException.InvalidUrl(error.removePrefix(LIBRARY_REASON_PREFIX))
         candidate
     }
 
@@ -162,3 +163,5 @@ class IrohRelaysRepositoryImpl @Inject constructor(
         onFailure = { error -> Result.failure(error) }
     )
 }
+
+private const val LIBRARY_REASON_PREFIX = "invalid relay URL: "
