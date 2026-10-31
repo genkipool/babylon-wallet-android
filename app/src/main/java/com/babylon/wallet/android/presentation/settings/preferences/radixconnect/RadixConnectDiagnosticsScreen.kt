@@ -30,17 +30,6 @@ import rdx.works.peerdroid.domain.LinkDiagnostics
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
 
-/** Which transport's diagnostics a screen shows. */
-enum class DiagnosedTransport {
-    IROH,
-    WEBRTC;
-
-    fun shows(transport: TransportDiagnostics): Boolean = when (this) {
-        IROH -> transport is TransportDiagnostics.Iroh
-        WEBRTC -> transport is TransportDiagnostics.WebRtc
-    }
-}
-
 /** How each connector is reaching this wallet right now, over one transport; refreshed while shown. */
 @Composable
 fun RadixConnectDiagnosticsScreen(

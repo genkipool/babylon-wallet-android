@@ -3,6 +3,7 @@ package com.babylon.wallet.android.presentation.settings.preferences.radixconnec
 import androidx.annotation.StringRes
 import com.babylon.wallet.android.R
 import rdx.works.core.domain.RadixConnectTransport
+import rdx.works.peerdroid.domain.TransportDiagnostics
 import java.net.URI
 
 @StringRes
@@ -24,4 +25,15 @@ fun RadixConnectTransport.subtitleRes(): Int = when (this) {
  */
 fun List<String>.relayHosts(): String = joinToString(separator = ", ") { url ->
     runCatching { URI(url.trim()).host }.getOrNull()?.trimEnd('.') ?: url
+}
+
+/** Which transport's diagnostics a screen shows. */
+enum class DiagnosedTransport {
+    IROH,
+    WEBRTC;
+
+    fun shows(transport: TransportDiagnostics): Boolean = when (this) {
+        IROH -> transport is TransportDiagnostics.Iroh
+        WEBRTC -> transport is TransportDiagnostics.WebRtc
+    }
 }

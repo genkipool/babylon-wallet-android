@@ -123,8 +123,8 @@ private fun IrohRelayServersContent(
  * the iroh and the WebRTC screens.
  */
 @Composable
-fun DiagnosticsRow(onClick: () -> Unit) {
-    Column {
+fun DiagnosticsRow(onClick: () -> Unit, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
         ListLabel(text = stringResource(id = R.string.preferences_radixConnect_diagnostics_title))
         DefaultSettingsItem(
             title = stringResource(id = R.string.preferences_radixConnect_diagnostics_connectors),

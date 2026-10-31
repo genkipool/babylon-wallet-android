@@ -1292,6 +1292,9 @@ Code: %s</string>
   <string name="preferences_radixConnect_info">iroh connections are end-to-end encrypted. They are direct when possible, and go through a relay server otherwise. The public relays need nothing configured. Both the wallet and the connector must make the same relay choice: with a custom relay server, the connector must use the same one.</string>
   <string name="preferences_radixConnect_relay_title">iroh Relay Server</string>
   <string name="preferences_radixConnect_relay_url">Relay Server URL</string>
+  <string name="preferences_radixConnect_relay_name">Relay Server Name</string>
+  <string name="preferences_radixConnect_relay_servers">Relay Servers</string>
+  <string name="preferences_radixConnect_relay_urls">URLs</string>
   <string name="preferences_radixConnect_relay_urlInfo">Use https://, or http:// only for a relay server on your own machine or network.</string>
   <string name="preferences_radixConnect_relay_invalid">Invalid relay server URL: %s</string>
   <string name="preferences_radixConnect_relay_alreadyAdded">This relay server is already in the list</string>

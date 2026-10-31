@@ -1,8 +1,8 @@
 package com.babylon.wallet.android.presentation.settings.preferences.ss.list
 
 import androidx.lifecycle.viewModelScope
-import com.babylon.wallet.android.di.coroutines.DefaultDispatcher
 import com.babylon.wallet.android.BuildConfig
+import com.babylon.wallet.android.di.coroutines.DefaultDispatcher
 import com.babylon.wallet.android.presentation.common.StateViewModel
 import com.babylon.wallet.android.presentation.common.UiMessage
 import com.babylon.wallet.android.presentation.common.UiState
