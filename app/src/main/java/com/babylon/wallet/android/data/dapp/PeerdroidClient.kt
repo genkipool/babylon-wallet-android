@@ -1,7 +1,9 @@
 package com.babylon.wallet.android.data.dapp
 
+import com.babylon.wallet.android.data.dapp.model.ConnectorExtensionExchangeInteraction
 import com.babylon.wallet.android.data.dapp.model.LedgerInteractionResponse
 import com.babylon.wallet.android.data.dapp.model.toDomainModel
+import com.babylon.wallet.android.data.repository.p2plink.RetiredP2PLinksRepository
 import com.babylon.wallet.android.domain.RadixWalletException
 import com.babylon.wallet.android.domain.model.messages.DappToWalletInteraction
 import com.babylon.wallet.android.domain.model.messages.IncomingMessage
@@ -20,6 +22,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flowOn
@@ -41,6 +44,9 @@ interface PeerdroidClient {
 
     val openConnectionIds: Flow<Set<String>>
 
+    /** Whether the connector of this link is connected, as it changes. */
+    fun isConnectionOpen(remoteConnectorId: String): Flow<Boolean>
+
     suspend fun connect(
         p2pTransportProfile: P2pTransportProfile,
         connectionPassword: RadixConnectPassword
@@ -61,6 +67,8 @@ interface PeerdroidClient {
 
     fun listenForIncomingRequestErrors(): Flow<IncomingMessage.Error>
 
+    fun listenForLinkRemovals(): Flow<IncomingMessage.LinkRemoved>
+
     suspend fun deleteLink(connectionPassword: RadixConnectPassword)
 
     fun terminate()
@@ -80,6 +88,7 @@ interface PeerdroidClient {
 @Suppress("TooManyFunctions")
 class PeerdroidClientImpl @Inject constructor(
     private val peerdroidConnector: PeerdroidConnector,
+    private val retiredP2PLinksRepository: RetiredP2PLinksRepository,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     private val json: Json
 ) : PeerdroidClient {
@@ -96,6 +105,11 @@ class PeerdroidClientImpl @Inject constructor(
             .map { statuses ->
                 statuses.filter { it.value == PeerConnectionStatus.OPEN }.keys
             }
+
+    override fun isConnectionOpen(remoteConnectorId: String): Flow<Boolean> =
+        peerdroidConnector.peerConnectionStatus
+            .map { statuses -> statuses[remoteConnectorId] == PeerConnectionStatus.OPEN }
+            .distinctUntilChanged()
 
     override suspend fun connect(
         p2pTransportProfile: P2pTransportProfile,
@@ -146,6 +160,10 @@ class PeerdroidClientImpl @Inject constructor(
         return listenForIncomingMessages().filterIsInstance()
     }
 
+    override fun listenForLinkRemovals(): Flow<IncomingMessage.LinkRemoved> {
+        return listenForIncomingMessages().filterIsInstance()
+    }
+
     override fun listenForLedgerResponses(): Flow<LedgerResponse> {
         return listenForIncomingMessages().filterIsInstance()
     }
@@ -167,6 +185,28 @@ class PeerdroidClientImpl @Inject constructor(
     }
 
     private suspend fun parseIncomingMessage(
+        remoteConnectorId: String,
+        messageInJsonString: String
+    ): IncomingMessage {
+        val link = connectorLogId(remoteConnectorId)
+        return when {
+            isLinkRemoved(messageInJsonString) -> {
+                Timber.tag(LOG_TAG).i("🤖 $link the connector extension removed the link")
+                IncomingMessage.LinkRemoved(remoteConnectorId)
+            }
+
+            // A link removed here only waits to tell its connector extension: nothing else it sends is handled (no
+            // dApp request, no ledger response), and nothing is answered.
+            retiredP2PLinksRepository.isRetired(remoteConnectorId) -> {
+                Timber.tag(LOG_TAG).w("🤖 $link ignored a message (${messageInJsonString.length} chars): the link was removed")
+                IncomingMessage.ParsingError
+            }
+
+            else -> parseDappOrLedgerMessage(remoteConnectorId, messageInJsonString)
+        }
+    }
+
+    private suspend fun parseDappOrLedgerMessage(
         remoteConnectorId: String,
         messageInJsonString: String
     ): IncomingMessage {
@@ -222,6 +262,10 @@ class PeerdroidClientImpl @Inject constructor(
             }
         )
     }
+
+    private fun isLinkRemoved(messageInJsonString: String): Boolean = runCatching {
+        json.decodeFromString<ConnectorExtensionExchangeInteraction>(messageInJsonString)
+    }.getOrNull() == ConnectorExtensionExchangeInteraction.LinkRemoved
 
     // The types of the errors only: a parsing error may quote the message.
     private fun parseLedgerInteraction(link: String, messageInJsonString: String): IncomingMessage = runCatching {
