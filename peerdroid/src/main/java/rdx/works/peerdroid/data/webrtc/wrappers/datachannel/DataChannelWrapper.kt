@@ -2,10 +2,13 @@ package rdx.works.peerdroid.data.webrtc.wrappers.datachannel
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.transform
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -36,11 +39,21 @@ data class DataChannelWrapper(
         )
     }
 
+    // One message at a time on the channel, all its packages together: the connector extension reassembles one
+    // message at a time and drops the packages of another that arrive in between, and a message left half sent keeps
+    // it from reading any later one. So nothing else is sent while a message's packages go out, and a message whose
+    // first package went out is finished even if its caller is cancelled.
+    private val sending = Mutex()
+
     /**
      * Sends [message] in chunks. Fails with [MessageNotSentException] when the data channel did not take its first
      * package (closed, or its send buffer is full), since the connector extension then cannot have received anything.
      */
-    suspend fun sendMessage(message: String): Result<Unit> {
+    suspend fun sendMessage(message: String): Result<Unit> = sending.withLock {
+        withContext(NonCancellable) { sendChunked(message) }
+    }
+
+    private suspend fun sendChunked(message: String): Result<Unit> {
         return try {
             val listOfPackages = splitMessage(messageInByteArray = message.toByteArray())
             listOfPackages.forEachIndexed { index, packageDto ->
@@ -218,7 +231,7 @@ data class DataChannelWrapper(
             messageId = messageId
         )
         Timber.d("📯 send ReceiveMessageConfirmation ❕ for messageId = $messageId to ${connectionIdHolder.logId} ➡️")
-        return send(packageDto = confirmationDto)
+        return sending.withLock { send(packageDto = confirmationDto) }
     }
 
     // once the incoming message is assembled but not verified send an error to the extension
@@ -227,7 +240,7 @@ data class DataChannelWrapper(
             messageId = messageId
         )
         Timber.d("📯 send sendReceiveMessageError ❗️ or messageId = $messageId to ${connectionIdHolder.logId} ➡️")
-        return send(errorDto)
+        return sending.withLock { send(errorDto) }
     }
 
     private suspend fun send(packageDto: PackageDto): Boolean {
