@@ -148,8 +148,7 @@ class GetSignaturesViewModelTest {
                 authorizedDapps = emptyList(),
                 resourcePreferences = emptyList(),
                 addressBook = emptyList(),
-                mfaFactorInstances = emptyList(),
-                tokenPriceServices = emptyList()
+                mfaFactorInstances = emptyList()
             )
         )
     ).changeGatewayToNetworkId(NetworkId.MAINNET)
