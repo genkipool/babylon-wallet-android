@@ -197,7 +197,7 @@ internal class CompositePeerdroidConnector(
         connectors.values.forEach { connector -> connector.onAppForeground() }
     }
 
-    // Only iroh acts on it: WebRTC keeps its connections as they are.
+    // iroh stops what costs battery and tells its connectors; WebRTC keeps its connections and tells its connectors.
     override fun onAppBackground() {
         RadixConnectLog.i("🔀 app background: telling the transports (${requestedLinks.size} links)")
         connectors.values.forEach { connector -> connector.onAppBackground() }

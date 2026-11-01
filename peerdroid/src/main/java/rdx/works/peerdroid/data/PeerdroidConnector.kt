@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -271,6 +272,25 @@ internal class PeerdroidConnectorImpl(
         }
     }
 
+    // Whether the app is in the background, as the connectors are told over each data channel (a `walletPresence`
+    // message): the extension's pending request cards say so. A connector that does not know it ignores it, as it
+    // carries no interaction id.
+    @Volatile
+    private var appInBackground = false
+
+    override fun onAppBackground() = tellPresence(inBackground = true)
+
+    override fun onAppForeground() = tellPresence(inBackground = false)
+
+    private fun tellPresence(inBackground: Boolean) {
+        appInBackground = inBackground
+        if (mapOfDataChannels.isEmpty()) return
+        applicationScope.launch(ioDispatcher) {
+            val message = walletPresenceMessage(inBackground)
+            mapOfDataChannels.values.forEach { channel -> channel.dataChannel.sendMessage(message) }
+        }
+    }
+
     override suspend fun sendDataChannelMessageToAllRemoteClients(message: String): Result<Unit> {
         return withContext(ioDispatcher) {
             val jobs = mapOfDataChannels.values.map { channel ->
@@ -407,6 +427,14 @@ internal class PeerdroidConnectorImpl(
                         isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
                         updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = true)
                         Timber.d("⚙️ ℹ️ current count of data channels: ${mapOfDataChannels.size}")
+                        // A channel opened while the app is in the background: its connector learns it too, once
+                        // the channel can carry it.
+                        if (appInBackground) {
+                            applicationScope.launch(ioDispatcher) {
+                                delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
+                                dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
+                            }
+                        }
                     }
 
                     is PeerConnectionEvent.Disconnected -> {
@@ -599,3 +627,11 @@ internal class PeerdroidConnectorImpl(
         private const val SOURCE = "webrtc"
     }
 }
+
+/** Lets a channel just connected finish opening before it carries the presence. */
+private const val PRESENCE_ON_NEW_CHANNEL_DELAY_MS = 500L
+
+/** The message telling a connector whether the wallet's app is in the background. */
+internal fun walletPresenceMessage(inBackground: Boolean): String =
+    """{"discriminator":"walletPresence","inBackground":$inBackground}"""
+
