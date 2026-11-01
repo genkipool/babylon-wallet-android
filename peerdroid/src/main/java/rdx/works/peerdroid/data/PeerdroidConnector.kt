@@ -116,6 +116,9 @@ internal class PeerdroidConnectorImpl(
     // One DataChannel for each CE (browser) and CE will forward the messages to the right client (dApp) based on the request id.
     private val mapOfDataChannels = ConcurrentHashMap<ConnectionIdHolder, DataChannelHolder>()
 
+    // The requests the app took from each link and has not answered, told to its connector on every channel.
+    private val held = HeldRequests()
+
     // Every open data channel's reader, all handing their messages to dataChannelMessagesFromRemoteClients.
     private val readers = DataChannelReaders(applicationScope + ioDispatcher)
 
@@ -261,6 +264,7 @@ internal class PeerdroidConnectorImpl(
                     ?.dataChannel
                     ?.sendMessage(message)
                     ?: Result.failure(MessageNotSentException("failed to send message to CE because data channel doesn't exist"))
+                result.onSuccess { held.sent(connectionIdHolder, message) }
                 result.onFailure { error ->
                     // The size only: never the contents.
                     recordFailure(connectionIdHolder, "failed to send a message (${message.length} chars): ${error.describe()}")
@@ -417,6 +421,9 @@ internal class PeerdroidConnectorImpl(
                                 if (dataChannelEvent is DataChannelWrapperEvent.Error) {
                                     recordFailure(connectionId, "data channel error (invalid or unverified message)")
                                 }
+                                if (dataChannelEvent is DataChannelWrapperEvent.MessageFromRemoteConnectionId) {
+                                    held.took(connectionId, dataChannelEvent.messageInJsonString)
+                                }
                             }
                         )
                         mapOfDataChannels[connectionId] = DataChannelHolder(
@@ -427,13 +434,12 @@ internal class PeerdroidConnectorImpl(
                         isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
                         updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = true)
                         Timber.d("⚙️ ℹ️ current count of data channels: ${mapOfDataChannels.size}")
-                        // A channel opened while the app is in the background: its connector learns it too, once
-                        // the channel can carry it.
-                        if (appInBackground) {
-                            applicationScope.launch(ioDispatcher) {
-                                delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
-                                dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
-                            }
+                        // Once the channel can carry them: which of its requests the app still has (a connector
+                        // sends again one the app lost with its process), and whether it is in the background.
+                        applicationScope.launch(ioDispatcher) {
+                            delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
+                            dataChannel.sendMessage(held.inventoryMessage(connectionId))
+                            if (appInBackground) dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
                         }
                     }
 
