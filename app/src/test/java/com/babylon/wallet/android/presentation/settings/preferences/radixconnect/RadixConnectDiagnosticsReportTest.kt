@@ -76,8 +76,8 @@ class RadixConnectDiagnosticsReportTest {
             Connectors: 1
 
             "Chrome on my laptop" (link 1a2b3c4d): open
-              iroh: open, relay public (relay https://euc1-1.relay.n0.iroh.link./) (connected), path direct, RTT 42 ms, failed attempts 0, connected for 12 s, last error: none
-              WebRTC: closed, signaling server wss://signaling.example.com, last error: peer connection disconnected
+              iroh link open; this wallet's relay public, https://euc1-1.relay.n0.iroh.link/ (reachable); path direct; RTT 42 ms; failed attempts 0; connected for 12 s; last error: none
+              WebRTC link closed; signaling server wss://signaling.example.com; last error: peer connection disconnected
             """.trimIndent(),
             report()
         )
@@ -110,7 +110,8 @@ class RadixConnectDiagnosticsReportTest {
         assertEquals(
             listOf(
                 "iroh relay server: https://relay.example.com/",
-                "  iroh: closed, relay https://relay.example.com/ (NOT connected), failed attempts 3, last error: dial: timed out"
+                "  iroh link closed; this wallet's relay https://relay.example.com/ (NOT reachable); failed attempts 3; " +
+                    "last error: dial: timed out"
             ),
             report.lines().filter { it.contains("relay") }
         )

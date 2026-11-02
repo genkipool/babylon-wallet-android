@@ -80,21 +80,25 @@ object RadixConnectDiagnosticsReport {
 
     fun TransportDiagnostics.describe(): String = when (this) {
         is TransportDiagnostics.WebRtc -> listOf(
-            "WebRTC: ${status.describe()}",
+            "WebRTC link ${status.describe()}",
             "signaling server ${signalingServer ?: "-"}",
             "last error: ${lastError ?: "none"}"
-        ).joinToString(", ")
+        ).joinToString("; ")
 
+        // The link to the connector first; the relay is this wallet's own and can be reachable while the link is
+        // closed, so it is said so apart ("reachable"), not "connected" next to the link's state.
         is TransportDiagnostics.Iroh -> listOfNotNull(
-            "iroh: ${status.describe()}",
-            session?.let { "relay ${it.relayDescription()} (${if (it.isRelayConnected) "connected" else "NOT connected"})" },
+            "iroh link ${status.describe()}",
+            session?.let {
+                "this wallet's relay ${it.relayDescription()} (${if (it.isRelayConnected) "reachable" else "NOT reachable"})"
+            },
             session?.relayError?.let { "relay error: $it" },
             session?.path?.let { "path ${it.describe()}" },
             session?.rttMs?.let { "RTT $it ms" },
             session?.let { "failed attempts ${it.failedAttempts}" },
             session?.connectedForMs?.let { "connected for ${it / MILLIS_PER_SECOND} s" },
             "last error: ${lastError ?: "none"}"
-        ).joinToString(", ")
+        ).joinToString("; ")
     }
 
     private fun IrohPath.describe() = when (this) {
@@ -111,9 +115,9 @@ object RadixConnectDiagnosticsReport {
 
     // The public relay this end connected to, or the custom one.
     private fun IrohSessionDiagnostics.relayDescription() = if (usesPublicRelays) {
-        "public (relay ${relayUrl ?: "not chosen yet"})"
+        "public, ${relayUrl?.withoutTrailingHostDot() ?: "not chosen yet"}"
     } else {
-        relayUrl ?: "-"
+        relayUrl?.withoutTrailingHostDot() ?: "-"
     }
 
     private const val MILLIS_PER_SECOND = 1_000

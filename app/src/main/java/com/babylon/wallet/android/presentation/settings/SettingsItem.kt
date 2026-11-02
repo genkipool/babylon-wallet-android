@@ -145,7 +145,7 @@ sealed interface SettingsItem {
                 DepositGuarantees -> stringResource(id = R.string.preferences_depositGuarantees_title)
                 AddressBook -> stringResource(id = R.string.preferences_addressBook_title)
                 Gateways -> stringResource(id = R.string.preferences_gateways)
-                SignalingServers -> "Signaling Servers"
+                SignalingServers -> stringResource(id = R.string.preferences_radixConnect_servers_title)
                 is RadixConnect -> stringResource(id = R.string.preferences_radixConnect_title)
                 RelayServices -> "Radix Connect Relay Services"
                 TokenPriceServices -> stringResource(id = R.string.preferences_tokenPriceServices_title)
@@ -164,9 +164,9 @@ sealed interface SettingsItem {
                 DepositGuarantees -> stringResource(id = R.string.preferences_depositGuarantees_subtitle)
                 AddressBook -> stringResource(id = R.string.preferences_addressBook_subtitle)
                 Gateways -> null
-                SignalingServers -> "Manage signaling server and ICE profile options."
+                SignalingServers -> stringResource(id = R.string.preferences_radixConnect_servers_subtitle)
                 is RadixConnect -> stringResource(id = transport.titleRes())
-                RelayServices -> "Manage Radix Connect Relay services."
+                RelayServices -> "Relay services for mobile-to-mobile connections (not iroh's relays)."
                 TokenPriceServices -> stringResource(id = R.string.preferences_tokenPriceServices_subtitle)
                 is DeveloperMode -> stringResource(id = R.string.appSettings_developerMode_subtitle)
                 EntityHiding -> stringResource(id = R.string.preferences_hiddenEntities_subtitle)

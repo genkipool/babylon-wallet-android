@@ -27,6 +27,14 @@ fun List<String>.relayHosts(): String = joinToString(separator = ", ") { url ->
     runCatching { URI(url.trim()).host }.getOrNull()?.trimEnd('.') ?: url
 }
 
+/**
+ * A URL as shown to people: iroh gives relay URLs with the absolute DNS name, e.g.
+ * "https://euc1-1.relay.n0.iroh.link./", whose final dot reads as a typo; it is dropped.
+ */
+fun String.withoutTrailingHostDot(): String = replace(TRAILING_HOST_DOT, "\$1")
+
+private val TRAILING_HOST_DOT = Regex("""(://[^/?#:]+)\.(?=[/?#:]|$)""")
+
 /** Which transport's diagnostics a screen shows. */
 enum class DiagnosedTransport {
     IROH,

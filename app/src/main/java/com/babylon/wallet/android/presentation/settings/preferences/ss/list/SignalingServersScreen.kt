@@ -105,7 +105,7 @@ private fun SignalingServersContent(
                         horizontal = RadixTheme.dimensions.paddingDefault,
                         vertical = RadixTheme.dimensions.paddingMedium
                     ),
-                    text = "Choose and manage signaling server profiles used for WalletConnect P2P.",
+                    text = "Choose and manage signaling server profiles used for Radix Connect over WebRTC.",
                     style = RadixTheme.typography.body1HighImportance,
                     color = RadixTheme.colors.textSecondary
                 )
