@@ -4,16 +4,19 @@ import com.radixdlt.sargon.P2pLink
 import com.radixdlt.sargon.P2pTransportProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import rdx.works.peerdroid.data.RadixConnectLog.LINKING_TAG
@@ -40,17 +43,24 @@ internal class LinkingSupersededException(message: String) : IllegalStateExcepti
  * - iroh connecting first wins at once.
  * - WebRTC connecting first while iroh is still trying waits up to [PREFERRED_TRANSPORT_GRACE] for iroh: iroh wins if
  *   it connects meanwhile; WebRTC wins once the grace period is over, or as soon as the iroh attempt ends.
- * - The transports that lose are cancelled and closed. Only the winner calls
- *   [PeerdroidLink.ConnectionListener.completeLinking] of the caller, once: the link is saved exactly once.
+ * - A less preferred transport that loses is cancelled and closed. A preferred one still trying when a less preferred
+ *   one wins (iroh, once WebRTC won after the grace period) is not cancelled: it goes on in [learningScope], within its
+ *   own time limit, only to find out whether the connector extension supports it, and is closed once it connects. The
+ *   linking does not wait for it. Otherwise a link whose iroh lost the race (a QR scanned before the extension's iroh
+ *   was reachable) would never use iroh in the automatic mode, which only starts iroh for links known to support it.
+ * - Only the winner calls [PeerdroidLink.ConnectionListener.completeLinking] of the caller, once: the link is saved
+ *   exactly once.
  *
- * The linking fails only if every transport fails. When iroh connected (winning or not) the link is remembered as
- * supporting iroh.
+ * The linking fails only if every transport fails. When iroh connected (winning or not, during the linking or after
+ * it) the link is remembered as supporting iroh.
  *
+ * @param learningScope where a preferred transport that lost goes on trying after the linking (the app's scope).
  * @param monotonicMillis a monotonic clock in milliseconds, for the durations in the logs.
  */
 internal class CompositePeerdroidLink(
     private val links: Map<PeerdroidTransport, Lazy<PeerdroidLink>>,
     private val settings: RadixConnectTransportSettings,
+    private val learningScope: CoroutineScope,
     private val preferredTransportGrace: Duration = PREFERRED_TRANSPORT_GRACE,
     private val monotonicMillis: () -> Long = { System.nanoTime() / NANOS_PER_MILLI }
 ) : PeerdroidLink {
@@ -77,15 +87,24 @@ internal class CompositePeerdroidLink(
         )
 
         val race = LinkingRace(connectionId = connectionId, transports = transports)
-        val result = race.run(
-            onWon = { transport ->
-                // Before the link is saved, so that its first connection uses iroh right away.
-                if (transport == PeerdroidTransport.IROH) remember(connectionId, reason = "iroh won the linking")
-            },
-            p2pLink = p2pLink,
-            p2pTransportProfile = p2pTransportProfile,
-            connectionListener = connectionListener
-        )
+        val result = try {
+            race.run(
+                onWon = { transport ->
+                    // Before the link is saved, so that its first connection uses iroh right away.
+                    if (transport == PeerdroidTransport.IROH) remember(connectionId, reason = "iroh won the linking")
+                },
+                onLearned = { transport ->
+                    if (transport == PeerdroidTransport.IROH) remember(connectionId, reason = "iroh connected after the linking")
+                },
+                p2pLink = p2pLink,
+                p2pTransportProfile = p2pTransportProfile,
+                connectionListener = connectionListener
+            )
+        } catch (cancelled: CancellationException) {
+            race.stopLearning(reason = "the linking was abandoned")
+            throw cancelled
+        }
+        if (result.isFailure) race.stopLearning(reason = "the linking failed")
 
         val irohConnected = PeerdroidTransport.IROH in race.connectedTransports
         when {
@@ -148,29 +167,60 @@ internal class CompositePeerdroidLink(
         @Volatile
         private var gracePeriod: Pair<PeerdroidTransport, Long>? = null
 
+        // Completed for a preferred transport that lost while still trying: it goes on, and the race no longer waits for
+        // it (see the class documentation).
+        private val learning = transports.associateWith { CompletableDeferred<Unit>() }
+
+        // The transports whose attempt runs in learningScope, outside of the race: the race's end does not cancel them.
+        private val runOutside = mutableSetOf<PeerdroidTransport>()
+
         private val elapsedMs: Long
             get() = monotonicMillis() - startedAt
 
         suspend fun run(
             onWon: suspend (PeerdroidTransport) -> Unit,
+            onLearned: suspend (PeerdroidTransport) -> Unit,
             p2pLink: P2pLink,
             p2pTransportProfile: P2pTransportProfile,
             connectionListener: PeerdroidLink.ConnectionListener
         ): Result<Unit> = coroutineScope {
             raceJob = coroutineContext.job
+            val leastPreferred = transports.maxOfOrNull { it.ordinal }
             transports.forEach { transport ->
                 val link = links.getValue(transport).value
                 val listener = object : PeerdroidLink.ConnectionListener {
                     override suspend fun completeLinking(connectionId: String): Result<Unit> =
                         onConnected(transport, link, onWon, connectionId, connectionListener)
                 }
-                attempts[transport] = async(start = CoroutineStart.LAZY) {
+                // A transport that may lose to a less preferred one may go on after the race: it runs outside of it.
+                val outside = transport.ordinal != leastPreferred
+                if (outside) runOutside += transport
+                val scope = if (outside) learningScope else this
+                attempts[transport] = scope.async(start = CoroutineStart.LAZY) {
                     attempt(transport) { link.addConnection(p2pLink, p2pTransportProfile, listener) }
+                }.also { attempt ->
+                    attempt.invokeOnCompletion {
+                        if (learning.getValue(transport).isCompleted && transport in connectedTransports) {
+                            learningScope.launch { onLearned(transport) }
+                        }
+                    }
+                }
+            }
+            // The attempts running outside of the race are not cancelled with it: when the caller gives up, this stops them
+            // at once (a less preferred transport waiting for them in its grace period then gives up too).
+            var isOver = false
+            val abandonment = launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    awaitCancellation()
+                } finally {
+                    if (!isOver) stopLearning(reason = "the linking was abandoned")
                 }
             }
             attempts.values.forEach { attempt -> attempt.start() }
 
-            val results = attempts.mapValues { (_, attempt) -> attempt.awaitUnlessCancelled() }
+            val results = attempts.mapValues { (transport, attempt) -> attempt.awaitUnlessLearning(transport) }
+            isOver = true
+            abandonment.cancel()
             val winningTransport = decision.takeIf { it.isCompleted }?.getCompleted()
             winningTransport?.let { results[it] }
                 ?: results.values.filterNotNull().firstOrNull { it.isSuccess }
@@ -225,12 +275,24 @@ internal class CompositePeerdroidLink(
 
             winner.set(link)
             attempts.filterKeys { it != transport }.forEach { (loser, attempt) ->
-                if (attempt.isActive) {
-                    RadixConnectLog.d(
-                        "🔗 ${this.connectionId.logId} cancelling the ${loser.logName} attempt: it lost to ${transport.logName}",
-                        tag = LINKING_TAG
-                    )
-                    attempt.cancel()
+                when {
+                    !attempt.isActive -> Unit
+                    loser.ordinal < transport.ordinal -> {
+                        RadixConnectLog.i(
+                            "🔗 ${this.connectionId.logId} the ${loser.logName} attempt lost to ${transport.logName} and goes on " +
+                                "after the linking, to find out whether the connector extension supports it",
+                            tag = LINKING_TAG
+                        )
+                        learning.getValue(loser).complete(Unit)
+                    }
+
+                    else -> {
+                        RadixConnectLog.d(
+                            "🔗 ${this.connectionId.logId} cancelling the ${loser.logName} attempt: it lost to ${transport.logName}",
+                            tag = LINKING_TAG
+                        )
+                        attempt.cancel()
+                    }
                 }
             }
             onWon(transport)
@@ -303,9 +365,25 @@ internal class CompositePeerdroidLink(
             )
         }
 
-        // Null when this attempt was cancelled because another transport won.
-        private suspend fun Deferred<Result<Unit>>.awaitUnlessCancelled(): Result<Unit>? = try {
-            await()
+        // Cancels the attempts running outside of the race (still in it, or going on after it): the linking failed or was
+        // abandoned, there is nothing to complete nor to learn for.
+        fun stopLearning(reason: String) {
+            runOutside.forEach { transport ->
+                val attempt = attempts[transport] ?: return@forEach
+                if (attempt.isActive) {
+                    RadixConnectLog.d("🔗 ${connectionId.logId} cancelling the ${transport.logName} attempt: $reason", tag = LINKING_TAG)
+                    attempt.cancel()
+                }
+            }
+        }
+
+        // The attempt's result; null when it was cancelled because another transport won, or when it lost while still
+        // trying and goes on after the linking (it is not waited for).
+        private suspend fun Deferred<Result<Unit>>.awaitUnlessLearning(transport: PeerdroidTransport): Result<Unit>? = try {
+            select {
+                onAwait { it }
+                learning.getValue(transport).onAwait { null }
+            }
         } catch (expected: CancellationException) {
             // Rethrows if it is the caller that was cancelled.
             currentCoroutineContext().ensureActive()

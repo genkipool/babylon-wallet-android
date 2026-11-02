@@ -56,12 +56,14 @@ object PeerdroidLinkModule {
     internal fun providePeerdroidLink(
         @WebRtcTransport webRtcLink: dagger.Lazy<PeerdroidLink>,
         @IrohTransport irohLink: dagger.Lazy<PeerdroidLink>,
-        settings: RadixConnectTransportSettings
+        settings: RadixConnectTransportSettings,
+        @ApplicationScope applicationScope: CoroutineScope
     ): PeerdroidLink = CompositePeerdroidLink(
         links = mapOf(
             PeerdroidTransport.WEBRTC to lazy { webRtcLink.get() },
             PeerdroidTransport.IROH to lazy { irohLink.get() }
         ),
-        settings = settings
+        settings = settings,
+        learningScope = applicationScope
     )
 }

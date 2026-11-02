@@ -68,6 +68,7 @@ class CompositePeerdroidLinkTest {
         return CompositePeerdroidLink(
             links = mapOf(PeerdroidTransport.WEBRTC to webRtcLink, PeerdroidTransport.IROH to irohLink),
             settings = settings,
+            learningScope = backgroundScope,
             monotonicMillis = { testScheduler.currentTime }
         )
     }
@@ -145,16 +146,63 @@ class CompositePeerdroidLinkTest {
     }
 
     @Test
-    fun `in automatic mode WebRTC connecting first wins and nothing is learned about iroh`() = runTest {
-        val webRtc = FakePeerdroidLink { listener -> listener.completeLinking(connectionId) }
-        val iroh = FakePeerdroidLink { awaitCancellation() }
-        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc), lazyOf(iroh))
+    fun `in automatic mode WebRTC connecting first wins, and iroh goes on after the linking without anything learned yet`() =
+        runTest {
+            val webRtc = FakePeerdroidLink { listener -> listener.completeLinking(connectionId) }
+            val iroh = FakePeerdroidLink { awaitCancellation() }
+            val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc), lazyOf(iroh))
+
+            val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
+
+            assertTrue(result.isSuccess)
+            assertEquals(1, iroh.addConnectionCount)
+            assertFalse(iroh.wasCancelled)
+            assertEquals(listOf(connectionId), webRtc.sentMessages)
+            assertTrue(settings.irohCapableState.value.isEmpty())
+        }
+
+    @Test
+    fun `an iroh attempt that connects after WebRTC won the linking is remembered as supporting iroh`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        var irohCompletion: Result<Unit>? = null
+        val iroh = FakePeerdroidLink { listener ->
+            delay(20.seconds)
+            listener.completeLinking(connectionId).also { irohCompletion = it }
+        }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
 
         val result = sut.addConnection(p2pLink, transportProfile, sut.sendingListener())
 
+        // The linking does not wait for iroh: WebRTC completed it at the end of the grace period.
         assertTrue(result.isSuccess)
-        assertTrue(iroh.wasCancelledOrNeverStarted)
-        assertEquals(listOf(connectionId), webRtc.sentMessages)
+        assertEquals(1_000 + CompositePeerdroidLink.PREFERRED_TRANSPORT_GRACE.inWholeMilliseconds, testScheduler.currentTime)
+        assertTrue(settings.irohCapableState.value.isEmpty())
+
+        advanceTimeBy(20.seconds)
+        runCurrent()
+
+        assertTrue(irohCompletion?.exceptionOrNull() is LinkingSupersededException)
+        assertEquals(1, completeLinkingCount)
+        assertTrue(iroh.sentMessages.isEmpty())
+        assertEquals(setOf(connectionId), settings.irohCapableState.value)
+        assertTrue(linkingLines.any { it.endsWith("iroh support learned: iroh connected after the linking") })
+    }
+
+    @Test
+    fun `the iroh attempt going on after the linking is cancelled when the link could not be saved`() = runTest {
+        val webRtc = NonCancellableTransport(after = 1.seconds, connectionId = connectionId)
+        val iroh = FakePeerdroidLink { awaitCancellation() }
+        val sut = composite(RadixConnectTransport.AUTOMATIC, lazyOf(webRtc.link), lazyOf(iroh))
+
+        val result = sut.addConnection(
+            p2pLink,
+            transportProfile,
+            sut.sendingListener(onLinkSaved = { Result.failure(IllegalStateException("not saved")) })
+        )
+        runCurrent()
+
+        assertTrue(result.isFailure)
+        assertTrue(iroh.wasCancelled)
         assertTrue(settings.irohCapableState.value.isEmpty())
     }
 
@@ -183,6 +231,8 @@ class CompositePeerdroidLinkTest {
         assertTrue(result.isSuccess)
         assertEquals(listOf(connectionId), webRtc.sentMessages)
         assertEquals(1, completeLinkingCount)
+        // Learned as soon as the iroh attempt ends, which the linking does not wait for.
+        runCurrent()
         assertEquals(setOf(connectionId), settings.irohCapableState.value)
     }
 
@@ -338,7 +388,8 @@ class CompositePeerdroidLinkTest {
         assertEquals(1_000 + CompositePeerdroidLink.PREFERRED_TRANSPORT_GRACE.inWholeMilliseconds, testScheduler.currentTime)
         assertEquals(1, completeLinkingCount)
         assertEquals(listOf(connectionId), webRtc.link.sentMessages)
-        assertTrue(iroh.wasCancelled)
+        // It goes on after the linking, to find out whether the connector extension supports iroh.
+        assertFalse(iroh.wasCancelled)
         assertTrue(settings.irohCapableState.value.isEmpty())
         assertTrue(linkingLines.any { it.endsWith("linking won by webrtc after 6000 ms: [iroh] did not connect within the 5000 ms grace period") })
     }
@@ -408,6 +459,8 @@ class CompositePeerdroidLinkTest {
         assertEquals(0, completeLinkingCount)
         assertTrue(webRtc.completion?.exceptionOrNull() is LinkingSupersededException)
         assertTrue(webRtc.link.sentMessages.isEmpty())
+        // Nothing goes on after a linking given up.
+        assertTrue(iroh.wasCancelled)
     }
 
     @Test
