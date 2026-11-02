@@ -48,6 +48,27 @@ class RadixConnectPreferencesImplTest {
     }
 
     @Test
+    fun `the iroh memory of each link is kept, forgotten link by link, and cleared with the wallet`() = runBlocking {
+        assertNull(sut.irohLinkMemory("link-a"))
+
+        sut.setIrohLinkMemory("link-a", "memory a")
+        sut.setIrohLinkMemory("link-b", "memory b")
+        sut.setIrohLinkMemory("link-a", "memory a, newer")
+        assertEquals("memory a, newer", sut.irohLinkMemory("link-a"))
+        assertEquals("memory b", sut.irohLinkMemory("link-b"))
+
+        sut.removeIrohLinkMemory("link-a")
+        assertNull(sut.irohLinkMemory("link-a"))
+        assertEquals("memory b", sut.irohLinkMemory("link-b"))
+
+        sut.addIrohCapableConnectionId("link-b")
+        sut.clearIrohLinkMemories()
+        assertNull(sut.irohLinkMemory("link-b"))
+        // Only the memories: the rest of the settings stay.
+        assertEquals(setOf("link-b"), sut.irohCapableConnectionIds.first())
+    }
+
+    @Test
     fun `nothing stored means the automatic transport and the public relays`() = runBlocking {
         assertEquals(RadixConnectTransport.AUTOMATIC, sut.transport.first())
         assertEquals(SavedIrohRelays(), sut.irohRelays.first())
