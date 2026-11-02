@@ -56,6 +56,9 @@ class FakeTransportSettings(
     val remembered = mutableListOf<String>()
     val forgotten = mutableListOf<String>()
 
+    // The iroh link memory kept per link (connection id).
+    val linkMemories = mutableMapOf<String, String>()
+
     override val transport: Flow<RadixConnectTransport> = transportState
     override val irohRelayUrl: Flow<String?> = relayUrlState
     override val irohCapableConnectionIds: Flow<Set<String>> = irohCapableState
@@ -65,9 +68,16 @@ class FakeTransportSettings(
         irohCapableState.value = irohCapableState.value + connectionId.id
     }
 
+    override suspend fun irohLinkMemory(connectionId: ConnectionIdHolder): String? = linkMemories[connectionId.id]
+
+    override suspend fun rememberIrohLinkMemory(connectionId: ConnectionIdHolder, memory: String) {
+        linkMemories[connectionId.id] = memory
+    }
+
     override suspend fun forgetLink(connectionId: ConnectionIdHolder) {
         forgotten += connectionId.id
         irohCapableState.value = irohCapableState.value - connectionId.id
+        linkMemories.remove(connectionId.id)
     }
 }
 
@@ -160,8 +170,13 @@ class FakePeerdroidConnector : PeerdroidConnector {
 
 internal class FakeIrohSession(
     val connectionId: ConnectionIdHolder,
-    val relayUrl: String?
+    val relayUrl: String?,
+    // The link memory the session was started with.
+    val startedWithMemory: String? = null
 ) : IrohSessionHandle {
+
+    // What the session reports it remembers of its link.
+    var memory: String = "memory of ${connectionId.id}"
 
     private val events = Channel<IrohEvent>(Channel.UNLIMITED)
 
@@ -243,6 +258,8 @@ internal class FakeIrohSession(
         events.close()
         shutdownGate?.await()
     }
+
+    override suspend fun linkMemory(): String = memory
 }
 
 internal class FakeIrohSessionFactory : IrohSessionFactory {
@@ -262,9 +279,14 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
         return if (relayUrl.startsWith("https://") || relayUrl.startsWith("http://")) null else "the scheme must be https or http"
     }
 
-    override suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle {
+    override suspend fun startWalletSession(
+        password: RadixConnectPassword,
+        relayUrl: String?,
+        linkMemory: String?
+    ): IrohSessionHandle {
         startError?.let { throw it }
-        return FakeIrohSession(connectionId = ConnectionIdHolder(password), relayUrl = relayUrl).also { sessions += it }
+        return FakeIrohSession(connectionId = ConnectionIdHolder(password), relayUrl = relayUrl, startedWithMemory = linkMemory)
+            .also { sessions += it }
     }
 
     companion object {

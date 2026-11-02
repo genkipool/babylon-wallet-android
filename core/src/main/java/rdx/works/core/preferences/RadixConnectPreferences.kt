@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import rdx.works.core.di.NonEncryptedPreferences
@@ -44,6 +45,21 @@ interface RadixConnectPreferences {
     suspend fun removeIrohCapableConnectionId(connectionId: String)
 
     suspend fun clearIrohCapableConnectionIds()
+
+    /**
+     * What the iroh library remembers of the link [connectionId] (an opaque string with no secret: the relay the
+     * connector was last seen on and when it was last connected), or null when nothing is known yet.
+     */
+    suspend fun irohLinkMemory(connectionId: String): String?
+
+    suspend fun setIrohLinkMemory(connectionId: String, memory: String)
+
+    suspend fun removeIrohLinkMemory(connectionId: String)
+
+    /**
+     * Forgets the iroh memory of every link (the wallet is deleted).
+     */
+    suspend fun clearIrohLinkMemories()
 }
 
 class RadixConnectPreferencesImpl @Inject constructor(
@@ -91,6 +107,27 @@ class RadixConnectPreferencesImpl @Inject constructor(
         dataStore.edit { preferences -> preferences.remove(KEY_IROH_CAPABLE_CONNECTION_IDS) }
     }
 
+    override suspend fun irohLinkMemory(connectionId: String): String? =
+        dataStore.data.first()[irohLinkMemoryKey(connectionId)]
+
+    override suspend fun setIrohLinkMemory(connectionId: String, memory: String) {
+        dataStore.edit { preferences -> preferences[irohLinkMemoryKey(connectionId)] = memory }
+    }
+
+    override suspend fun removeIrohLinkMemory(connectionId: String) {
+        dataStore.edit { preferences -> preferences.remove(irohLinkMemoryKey(connectionId)) }
+    }
+
+    override suspend fun clearIrohLinkMemories() {
+        dataStore.edit { preferences ->
+            preferences.asMap().keys
+                .filter { key -> key.name.startsWith(IROH_LINK_MEMORY_KEY_PREFIX) }
+                .forEach { key -> preferences.remove(key) }
+        }
+    }
+
+    private fun irohLinkMemoryKey(connectionId: String) = stringPreferencesKey(IROH_LINK_MEMORY_KEY_PREFIX + connectionId)
+
     // Development builds stored a single custom relay URL: it becomes the current relay. The single relay that used to
     // be the built-in default became n0's public relays (no current relay).
     private fun Preferences.irohRelays(): SavedIrohRelays {
@@ -126,6 +163,9 @@ class RadixConnectPreferencesImpl @Inject constructor(
         val KEY_TRANSPORT = stringPreferencesKey("radix_connect_transport")
         val KEY_IROH_RELAYS = stringPreferencesKey("radix_connect_iroh_relays")
         val KEY_IROH_CAPABLE_CONNECTION_IDS = stringSetPreferencesKey("radix_connect_iroh_capable_connection_ids")
+
+        // Followed by the link's connection id (the hash of its password, never the password).
+        const val IROH_LINK_MEMORY_KEY_PREFIX = "radix_connect_iroh_link_memory_"
 
         // The single relay URL stored by development builds.
         val KEY_LEGACY_IROH_RELAY_URL = stringPreferencesKey("iroh_relay_url")

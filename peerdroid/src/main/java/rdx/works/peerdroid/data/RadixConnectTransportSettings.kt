@@ -30,6 +30,16 @@ interface RadixConnectTransportSettings {
     suspend fun rememberIrohSupport(connectionId: ConnectionIdHolder)
 
     /**
+     * What the iroh library remembered of the link [connectionId] in its last session (opaque), or null.
+     */
+    suspend fun irohLinkMemory(connectionId: ConnectionIdHolder): String?
+
+    /**
+     * Keeps what the iroh library remembers of the link [connectionId], for its next session.
+     */
+    suspend fun rememberIrohLinkMemory(connectionId: ConnectionIdHolder, memory: String)
+
+    /**
      * Forgets everything learned about [connectionId], once the link is deleted.
      */
     suspend fun forgetLink(connectionId: ConnectionIdHolder)

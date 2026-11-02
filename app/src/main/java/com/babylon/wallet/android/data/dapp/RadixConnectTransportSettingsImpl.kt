@@ -28,7 +28,15 @@ class RadixConnectTransportSettingsImpl @Inject constructor(
         radixConnectPreferences.addIrohCapableConnectionId(connectionId.id)
     }
 
+    override suspend fun irohLinkMemory(connectionId: ConnectionIdHolder): String? =
+        radixConnectPreferences.irohLinkMemory(connectionId.id)
+
+    override suspend fun rememberIrohLinkMemory(connectionId: ConnectionIdHolder, memory: String) {
+        radixConnectPreferences.setIrohLinkMemory(connectionId.id, memory)
+    }
+
     override suspend fun forgetLink(connectionId: ConnectionIdHolder) {
         radixConnectPreferences.removeIrohCapableConnectionId(connectionId.id)
+        radixConnectPreferences.removeIrohLinkMemory(connectionId.id)
     }
 }

@@ -33,7 +33,11 @@ internal interface IrohSessionFactory : IrohRelayConfig {
      * public relays when null (the connector extension is then found through n0's address lookup). The session
      * connects (and reconnects) in the background; it is not connected yet when this returns.
      */
-    suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle
+    suspend fun startWalletSession(
+        password: RadixConnectPassword,
+        relayUrl: String?,
+        linkMemory: String? = null
+    ): IrohSessionHandle
 }
 
 /**
@@ -85,6 +89,12 @@ internal interface IrohSessionHandle {
      * Closes the connection (telling the peer) and frees the native resources. Idempotent.
      */
     suspend fun shutdownAndClose()
+
+    /**
+     * What the session remembers of its link (opaque, no secret): kept with the link and given back to
+     * [IrohSessionFactory.startWalletSession] for its next session.
+     */
+    suspend fun linkMemory(): String
 }
 
 /**

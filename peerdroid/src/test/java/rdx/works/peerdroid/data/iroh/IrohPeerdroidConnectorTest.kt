@@ -153,6 +153,42 @@ class IrohPeerdroidConnectorTest {
     }
 
     @Test
+    fun `a session starts with what the previous session of its link remembered, and keeps what it remembers`() =
+        runTest {
+            settings.linkMemories[idA.id] = "kept before"
+            val sut = connector()
+            collector = collectingJob(sut)
+            sut.connectToConnectorExtension(transportProfile, passwordA)
+            val session = factory.sessions.single()
+            assertEquals("kept before", session.startedWithMemory)
+
+            session.memory = "connected just now"
+            session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+            runCurrent()
+            assertEquals("connected just now", settings.linkMemories[idA.id])
+
+            // Stopping keeps the latest one too, for the next session.
+            session.memory = "stopped just now"
+            sut.onAppBackground()
+            advanceTimeBy(60.seconds)
+            runCurrent()
+            assertTrue(session.isShutDown)
+            assertEquals("stopped just now", settings.linkMemories[idA.id])
+        }
+
+    @Test
+    fun `nothing is kept of a deleted link`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+        session.memory = "should not be kept"
+
+        sut.deleteConnector(idA)
+
+        assertNull(settings.linkMemories[idA.id])
+    }
+
+    @Test
     fun `incoming messages are forwarded with the connection id of their link`() = runTest {
         val sut = connector()
         collector = collectingJob(sut)

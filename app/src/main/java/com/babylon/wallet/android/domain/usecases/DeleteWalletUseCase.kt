@@ -28,6 +28,7 @@ class DeleteWalletUseCase @Inject constructor(
         peerdroidClient.terminate()
         // What was learned about the links goes with them, also when only onboarding is reset.
         radixConnectPreferences.clearIrohCapableConnectionIds()
+        radixConnectPreferences.clearIrohLinkMemories()
         stateRepository.clearCachedState()
         homeCardsRepository.walletReset()
         profileRepository.deleteWallet()

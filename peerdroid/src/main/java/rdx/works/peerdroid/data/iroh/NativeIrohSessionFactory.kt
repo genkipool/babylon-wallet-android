@@ -45,10 +45,14 @@ internal class NativeIrohSessionFactory(
         irohValidateRelayUrl(relayUrl)
     }
 
-    override suspend fun startWalletSession(password: RadixConnectPassword, relayUrl: String?): IrohSessionHandle {
+    override suspend fun startWalletSession(
+        password: RadixConnectPassword,
+        relayUrl: String?,
+        linkMemory: String?
+    ): IrohSessionHandle {
         initialiseLibrary()
-        // No relay URL: n0's public relays.
-        val config = IrohSessionConfig(relayUrl = relayUrl)
+        // No relay URL: n0's public relays. A link memory the library cannot read is ignored by it.
+        val config = IrohSessionConfig(relayUrl = relayUrl, linkMemory = linkMemory)
         val passwordBytes = password.toByteArray()
         val session = try {
             withNativeLibrary { IrohSession.start(password = passwordBytes, role = IrohRole.WALLET, config = config) }
@@ -150,6 +154,8 @@ private class NativeIrohSessionHandle(
     override suspend fun networkChanged() {
         session.networkChanged()
     }
+
+    override suspend fun linkMemory(): String = session.linkMemory()
 
     override suspend fun shutdownAndClose() {
         try {

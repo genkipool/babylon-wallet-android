@@ -267,7 +267,7 @@ internal class IrohPeerdroidConnector(
                     link.resumeRequest = null
                     link.isStoppedForBackground = false
                     link.session?.let { session ->
-                        stopSession(link, session, reason = "the link is deleted or no longer uses iroh")
+                        stopSession(link, session, reason = "the link is deleted or no longer uses iroh", keepMemory = false)
                     }
                     status.update { statuses -> statuses - connectionId.id }
                 }
@@ -519,7 +519,10 @@ internal class IrohPeerdroidConnector(
     ): Result<Unit> {
         val (relayUrl, handle) = runCatchingCancellable {
             val relayUrl = currentRelayUrl()
-            relayUrl to sessionFactory.startWalletSession(password = password, relayUrl = relayUrl)
+            // What the link's previous session remembered: a connector out of reach for a long time is then dialed only
+            // now and then (the library waits for its knock), instead of again and again.
+            val linkMemory = runCatchingCancellable { settings.irohLinkMemory(connectionId) }.getOrNull()
+            relayUrl to sessionFactory.startWalletSession(password = password, relayUrl = relayUrl, linkMemory = linkMemory)
         }.getOrElse { error ->
             lastErrors[connectionId] = "start: ${error.describe()}"
             events.record(connectionId, SOURCE, "session failed to start: ${error.describe()}")
@@ -549,16 +552,29 @@ internal class IrohPeerdroidConnector(
     }
 
     // Requires the link's mutex, held until the session is closed. Leaves the status of the connection to the caller.
-    private suspend fun stopSession(link: Link, session: Session, reason: String) {
+    // [keepMemory]: false when the link is deleted (nothing is kept of it).
+    private suspend fun stopSession(link: Link, session: Session, reason: String, keepMemory: Boolean = true) {
         // The last snapshot of the session, taken before it is closed.
         RadixConnectLog.i("🧊 ${session.connectionId.logId} iroh session stopping ($reason): ${session.summary()}")
         events.record(session.connectionId, SOURCE, "session stopped ($reason)")
+        if (keepMemory) rememberLinkMemory(session)
         link.session = null
         sessions.remove(session.connectionId, session)
         session.eventsJob?.cancel()
         val startedAt = System.currentTimeMillis()
         release(session)
         RadixConnectLog.d("🧊 ${session.connectionId.logId} iroh session closed in ${System.currentTimeMillis() - startedAt} ms")
+    }
+
+    // Keeps what the session remembers of its link (when its connector was last connected, its relay) for the link's
+    // next session. Best effort: without it the next session only dials as for a new link.
+    private suspend fun rememberLinkMemory(session: Session) {
+        runCatchingCancellable {
+            val memory = session.handle.linkMemory()
+            if (memory.isNotEmpty()) settings.rememberIrohLinkMemory(session.connectionId, memory)
+        }.onFailure { error ->
+            RadixConnectLog.d("🧊 ${session.connectionId.logId} could not keep the iroh link memory: ${error.describe()}")
+        }
     }
 
     private suspend fun release(session: Session) = withContext(NonCancellable) {
@@ -672,7 +688,13 @@ internal class IrohPeerdroidConnector(
         status.update { statuses ->
             if (sessions[session.connectionId] === session) statuses + (connectionId to peerConnectionStatus) else statuses
         }
-        if (peerConnectionStatus == PeerConnectionStatus.OPEN) links[session.connectionId]?.hasConnected = true
+        if (peerConnectionStatus == PeerConnectionStatus.OPEN) {
+            links[session.connectionId]?.hasConnected = true
+            // Kept at once: a process ended by the system stops no session, and the link must not look dormant next time.
+            applicationScope.launch(ioDispatcher) {
+                if (sessions[session.connectionId] === session) rememberLinkMemory(session)
+            }
+        }
         val previousConnectionStatus = session.loggedConnectionStatus
         if (previousStatus != peerConnectionStatus || previousConnectionStatus != connectionStatus) {
             session.loggedConnectionStatus = connectionStatus
