@@ -691,8 +691,11 @@ internal class IrohPeerdroidConnector(
         if (peerConnectionStatus == PeerConnectionStatus.OPEN) {
             links[session.connectionId]?.hasConnected = true
             // Kept at once: a process ended by the system stops no session, and the link must not look dormant next time.
+            // Under the link's mutex, as deleting the link is: a memory is never written back after its link is deleted.
             applicationScope.launch(ioDispatcher) {
-                if (sessions[session.connectionId] === session) rememberLinkMemory(session)
+                links[session.connectionId]?.mutex?.withLock {
+                    if (sessions[session.connectionId] === session) rememberLinkMemory(session)
+                }
             }
         }
         val previousConnectionStatus = session.loggedConnectionStatus

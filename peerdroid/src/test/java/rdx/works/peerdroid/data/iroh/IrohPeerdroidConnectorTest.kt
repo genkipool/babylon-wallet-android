@@ -177,6 +177,30 @@ class IrohPeerdroidConnectorTest {
         }
 
     @Test
+    fun `a memory read while the link is deleted is not written back`() = runTest {
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        val session = factory.sessions.single()
+        val gate = CompletableDeferred<Unit>()
+        session.memoryGate = gate
+
+        // Connected: the memory is being read, slowly, when the link is deleted and then forgotten, as the app does.
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+        val deleting = async {
+            sut.deleteConnector(idA)
+            settings.forgetLink(idA)
+        }
+        runCurrent()
+        gate.complete(Unit)
+        deleting.await()
+        runCurrent()
+
+        assertNull(settings.linkMemories[idA.id])
+    }
+
+    @Test
     fun `nothing is kept of a deleted link`() = runTest {
         val sut = connector()
         sut.connectToConnectorExtension(transportProfile, passwordA)

@@ -178,6 +178,9 @@ internal class FakeIrohSession(
     // What the session reports it remembers of its link.
     var memory: String = "memory of ${connectionId.id}"
 
+    // When set, reading the memory waits for it (a slow read).
+    var memoryGate: CompletableDeferred<Unit>? = null
+
     private val events = Channel<IrohEvent>(Channel.UNLIMITED)
 
     var currentStatus = IrohConnectionStatus.CONNECTING
@@ -259,7 +262,10 @@ internal class FakeIrohSession(
         shutdownGate?.await()
     }
 
-    override suspend fun linkMemory(): String = memory
+    override suspend fun linkMemory(): String {
+        memoryGate?.await()
+        return memory
+    }
 }
 
 internal class FakeIrohSessionFactory : IrohSessionFactory {
