@@ -25,13 +25,13 @@ import com.radixdlt.sargon.RadixConnectPassword
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -74,6 +74,7 @@ class IncomingRequestsDelegate @Inject constructor(
     ) {
         super.invoke(scope, state, oneOffEventHandler)
         handleAllIncomingRequests()
+        observeAppLifecycle()
         observeP2PLinks()
     }
 
@@ -157,15 +158,21 @@ class IncomingRequestsDelegate @Inject constructor(
                 val p2pLinks = p2pLinksAndP2pTransportProfile.first
                 Timber.tag(LOG_TAG).i("🤖 connecting the ${p2pLinks.size} linked connectors")
 
-                p2pLinks.asList().forEach { p2PLink ->
-                    establishLinkConnection(
-                        p2pTransportProfile = p2pLinksAndP2pTransportProfile.second,
-                        connectionPassword = p2PLink.connectionPassword
-                    )
+                // All at once: a link waits for nobody else's transports to start (each one's WebRTC takes a moment to
+                // reach the signaling server).
+                coroutineScope {
+                    p2pLinks.asList().forEach { p2PLink ->
+                        launch {
+                            establishLinkConnection(
+                                p2pTransportProfile = p2pLinksAndP2pTransportProfile.second,
+                                connectionPassword = p2PLink.connectionPassword
+                            )
+                        }
+                    }
                 }
             }
             .onCompletion {
-                // Restarted when the app comes to the foreground without any connection, or the main screen closed.
+                // The main screen closed.
                 terminatePeerdroid(reason = "the observation of the linked connectors ended")
             }
             .launchIn(viewModelScope)
@@ -206,7 +213,6 @@ class IncomingRequestsDelegate @Inject constructor(
         peerdroidClient.connect(p2pTransportProfile, connectionPassword)
             .onSuccess {
                 listenForIncomingMessages()
-                reconnectOnAppForeground()
             }
             .onFailure { throwable ->
                 Timber.tag(LOG_TAG).e("🤖 failed to connect a linked connector: ${throwable.javaClass.simpleName}")
@@ -250,34 +256,29 @@ class IncomingRequestsDelegate @Inject constructor(
         }
     }
 
-    private fun reconnectOnAppForeground() {
+    /**
+     * Tells the transports when the app comes to the foreground and goes to the background, for the whole life of the
+     * main screen. Each transport recovers its own connections on the foreground (iroh restarts the sessions it
+     * stopped and checks the ones it kept; WebRTC reopens the signaling sessions that may have died): nothing is
+     * terminated here, so no session just restarted is cut.
+     */
+    private fun observeAppLifecycle() {
         observeAppLifecycleJob?.cancel()
         observeAppLifecycleJob = appLifecycleObserver.lifecycleEvents.onEach { event ->
-            if (event == Lifecycle.Event.ON_START) {
-                // Whatever the reported state: the iroh sessions stopped in the background start again, and the ones
-                // kept may have died while the app was frozen, unnoticed until their idle timeout (30 s). WebRTC is
-                // unaffected.
-                Timber.tag(LOG_TAG).i("🤖 app in the foreground: restarting or checking the iroh connections")
-                peerdroidClient.onAppForeground()
-            }
-            val isConnected = peerdroidClient.hasAtLeastOneConnection.firstOrNull() ?: false
-
             when (event) {
-                Lifecycle.Event.ON_START -> if (isConnected) {
-                    Timber.tag(LOG_TAG).i("🤖 app in the foreground: a connector is still connected, connections kept")
-                } else {
-                    Timber.tag(LOG_TAG).i("🤖 app in the foreground: no connector is connected, reconnecting every link")
-                    observeP2PLinks()
+                Lifecycle.Event.ON_START -> {
+                    Timber.tag(LOG_TAG).i("🤖 app in the foreground: the transports check their connections")
+                    peerdroidClient.onAppForeground()
                 }
 
                 // Requests cannot be approved in the background: the iroh sessions stop after a grace period (no dialing,
                 // no keep-alives) and start again on the foreground. WebRTC keeps its connections.
                 Lifecycle.Event.ON_STOP -> {
-                    Timber.tag(LOG_TAG).i("🤖 app in the background (connected: $isConnected): iroh sessions stop after a grace period")
+                    Timber.tag(LOG_TAG).i("🤖 app in the background: iroh sessions stop after a grace period")
                     peerdroidClient.onAppBackground()
                 }
 
-                else -> null
+                else -> Unit
             }
         }.launchIn(viewModelScope)
     }

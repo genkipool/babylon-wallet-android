@@ -36,6 +36,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rdx.works.peerdroid.data.LinkEventLog
 import rdx.works.peerdroid.data.LogThrottle
 import rdx.works.peerdroid.data.PeerdroidConnector
@@ -134,6 +135,11 @@ internal class IrohPeerdroidConnector(
         // Stopped (or kept from starting) while the app is in the background: started again when it comes back.
         @Volatile
         var isStoppedForBackground = false
+
+        // Whether a session of this link has been connected since the app started: such links go first when the
+        // sessions start again (see restartAfterBackground).
+        @Volatile
+        var hasConnected = false
     }
 
     // A message confirmed to the connector extension already, to hand over to the app.
@@ -398,27 +404,41 @@ internal class IrohPeerdroidConnector(
         updateWatching()
     }
 
+    // The links that connected before (the connectors that are up) start first; the others once those are connected
+    // again, or after FIRST_LINKS_HEAD_START at most. Starting every session at once makes each of them slower: a radio
+    // just woken up carries all their relay connections, address lookups and handshakes together, most of them for
+    // connectors that are not there.
     private suspend fun restartAfterBackground() {
-        coroutineScope {
-            links.forEach { (connectionId, link) ->
-                launch {
-                    link.mutex.withLock {
-                        if (!link.isStoppedForBackground) return@withLock
-                        link.isStoppedForBackground = false
-                        val request = link.resumeRequest
-                        // A link being linked starts when the linking ends.
-                        if (link.pauseCount > 0 || request == null) return@withLock
+        val (first, then) = links.entries.partition { (_, link) -> link.hasConnected }
+        restartLinks(first)
+        if (first.isNotEmpty() && then.isNotEmpty()) {
+            val firstIds = first.map { (connectionId, _) -> connectionId.id }
+            withTimeoutOrNull(FIRST_LINKS_HEAD_START) {
+                status.first { statuses -> firstIds.all { id -> statuses[id] == PeerConnectionStatus.OPEN } }
+            }
+        }
+        restartLinks(then)
+        updateWatching()
+    }
 
-                        link.resumeRequest = null
-                        // Not after a terminate that happened meanwhile.
-                        if (request.generation >= generation.get() && link.session == null) {
-                            startSession(link, connectionId, request.password, request.generation, reason = REASON_APP_FOREGROUND)
-                        }
+    private suspend fun restartLinks(toRestart: List<Map.Entry<ConnectionIdHolder, Link>>) = coroutineScope {
+        toRestart.forEach { (connectionId, link) ->
+            launch {
+                link.mutex.withLock {
+                    if (!link.isStoppedForBackground) return@withLock
+                    link.isStoppedForBackground = false
+                    val request = link.resumeRequest
+                    // A link being linked starts when the linking ends.
+                    if (link.pauseCount > 0 || request == null) return@withLock
+
+                    link.resumeRequest = null
+                    // Not after a terminate that happened meanwhile.
+                    if (request.generation >= generation.get() && link.session == null) {
+                        startSession(link, connectionId, request.password, request.generation, reason = REASON_APP_FOREGROUND)
                     }
                 }
             }
         }
-        updateWatching()
     }
 
     private fun link(connectionId: ConnectionIdHolder): Link = links.computeIfAbsent(connectionId) { Link() }
@@ -652,6 +672,7 @@ internal class IrohPeerdroidConnector(
         status.update { statuses ->
             if (sessions[session.connectionId] === session) statuses + (connectionId to peerConnectionStatus) else statuses
         }
+        if (peerConnectionStatus == PeerConnectionStatus.OPEN) links[session.connectionId]?.hasConnected = true
         val previousConnectionStatus = session.loggedConnectionStatus
         if (previousStatus != peerConnectionStatus || previousConnectionStatus != connectionStatus) {
             session.loggedConnectionStatus = connectionStatus
@@ -781,6 +802,9 @@ internal class IrohPeerdroidConnector(
     companion object {
         private val NETWORK_CHANGE_DEBOUNCE = 500.milliseconds
         private val STATUS_POLL_INTERVAL = 1.seconds
+
+        // How long the links that connected before have to connect again, alone, after the app came back.
+        private val FIRST_LINKS_HEAD_START = 3.seconds
         private const val SOURCE = "iroh"
         private const val NETWORK_LOG_KEY_SUFFIX = "/network"
         private const val REASON_NETWORK_CHANGE = "network change"
