@@ -708,6 +708,18 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `whether the app is in front is passed on to every transport`() = runTest {
+        val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+
+        sut.onAppInFront(false)
+        sut.onAppInFront(true)
+
+        assertEquals(listOf(false, true), iroh.inFrontToldValues)
+        assertEquals(listOf(false, true), webRtc.inFrontToldValues)
+    }
+
+    @Test
     fun `the app background is passed on to every transport, and WebRTC's connections are left alone`() = runTest {
         val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         sut.connectToConnectorExtension(transportProfile, passwordA)

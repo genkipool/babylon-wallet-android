@@ -86,6 +86,9 @@ interface PeerdroidClient {
      * The app went to the background: the iroh sessions stop after a grace period, until [onAppForeground].
      */
     fun onAppBackground()
+
+    /** Whether the app is in front of the person (resumed); see [rdx.works.peerdroid.data.PeerdroidConnector.onAppInFront]. */
+    fun onAppInFront(inFront: Boolean)
 }
 
 @Suppress("TooManyFunctions")
@@ -187,6 +190,10 @@ class PeerdroidClientImpl @Inject constructor(
 
     override fun onAppBackground() {
         peerdroidConnector.onAppBackground()
+    }
+
+    override fun onAppInFront(inFront: Boolean) {
+        peerdroidConnector.onAppInFront(inFront)
     }
 
     private suspend fun parseIncomingMessage(

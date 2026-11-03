@@ -101,6 +101,13 @@ interface PeerdroidConnector {
      * there until [onAppForeground]. Returns at once.
      */
     fun onAppBackground() = Unit
+
+    /**
+     * Whether the app is in front of the person (resumed). It leaves the front before the background: on the way to the
+     * recent apps screen, where it is closed by swiping it away with no time left to say anything, so the connectors are
+     * told here that it is no longer in front. Returns at once.
+     */
+    fun onAppInFront(inFront: Boolean) = Unit
 }
 
 internal class PeerdroidConnectorImpl(
@@ -334,13 +341,14 @@ internal class PeerdroidConnectorImpl(
         tellPresence(inBackground = true)
     }
 
+    override fun onAppInFront(inFront: Boolean) = tellPresence(inBackground = !inFront)
+
     // The signaling session of a link may have died while the app was in the background (nothing notices: the socket has
     // no keep-alive), and then the connector extension cannot reach the wallet again. After a background of at least
     // SIGNALING_STALE_AFTER, every link without an open data channel opens a new one; the links connected are left
     // alone, and a quick switch to another app reopens nothing. This is what made the app terminate and reconnect every
     // transport on the foreground before; doing it here, link by link, leaves iroh's sessions running.
     override fun onAppForeground() {
-        tellPresence(inBackground = false)
         val backgroundForMs = backgroundSinceMs?.let { since -> monotonicMillis() - since }
         backgroundSinceMs = null
         if (backgroundForMs == null || backgroundForMs < SIGNALING_STALE_AFTER.inWholeMilliseconds) return
@@ -367,6 +375,7 @@ internal class PeerdroidConnectorImpl(
     }
 
     private fun tellPresence(inBackground: Boolean) {
+        if (appInBackground == inBackground) return
         appInBackground = inBackground
         if (mapOfDataChannels.isEmpty()) return
         applicationScope.launch(ioDispatcher) {

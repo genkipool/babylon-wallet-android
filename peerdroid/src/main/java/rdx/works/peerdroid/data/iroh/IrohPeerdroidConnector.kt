@@ -258,7 +258,9 @@ internal class IrohPeerdroidConnector(
                     // A session from before the last terminate is being dropped by it: replace it now.
                     session?.let { stopSession(link, it, reason = "replaced by a new connection after a terminate") }
                     if (startsAfterLiveLinks(connectionId)) {
-                        RadixConnectLog.i("🧊 ${connectionId.logId} iroh session start deferred: not connected lately, after the live links")
+                        RadixConnectLog.i(
+                            "🧊 ${connectionId.logId} iroh session start deferred: not connected lately, after the live links"
+                        )
                         link.waitsForLiveLinks = true
                         link.resumeRequest = ResumeRequest(password = encryptionKey, generation = requestGeneration)
                         startDormantLinksLater()
@@ -361,7 +363,6 @@ internal class IrohPeerdroidConnector(
     // the QUIC idle timeout (the process was frozen): like a network change, it makes every session check its
     // connection at once and redial if it is dead.
     override fun onAppForeground() {
-        tellPresence(inBackground = false)
         val now = monotonicMillis()
         links.forEach { (connectionId, link) ->
             if (link.session != null || link.isStoppedForBackground) foregroundSince[connectionId] = now
@@ -379,12 +380,16 @@ internal class IrohPeerdroidConnector(
         backgroundStop.onAppBackground()
     }
 
-    // Whether the app is in the background, as the connectors are told: on every change, and by every session started
-    // meanwhile. A connector asking several wallets then gives a request to the one the person opens.
+    override fun onAppInFront(inFront: Boolean) = tellPresence(inBackground = !inFront)
+
+    // Whether the app is out of the person's sight (not in front), as the connectors are told: on every change, and by
+    // every session started meanwhile. A connector asking several wallets then gives a request to the one the person
+    // opens, and a wallet out of sight that stops answering has been closed.
     @Volatile
     private var appInBackground = false
 
     private fun tellPresence(inBackground: Boolean) {
+        if (appInBackground == inBackground) return
         appInBackground = inBackground
         sessions.values.forEach { session -> runCatching { session.handle.setInBackground(inBackground) } }
     }

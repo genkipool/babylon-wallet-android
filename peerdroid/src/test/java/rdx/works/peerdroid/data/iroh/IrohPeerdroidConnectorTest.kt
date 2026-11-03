@@ -811,9 +811,26 @@ class IrohPeerdroidConnectorTest {
         runCurrent()
         assertTrue(factory.sessions.all { it.toldInBackground })
 
-        sut.onAppForeground()
+        sut.onAppInFront(true)
         runCurrent()
         assertTrue(factory.sessions.none { it.toldInBackground })
+    }
+
+    @Test
+    fun `the connectors are told as soon as the app leaves the front, before the background, and nothing stops`() = runTest {
+        val sut = connector()
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        // On the recent apps screen: paused, not stopped.
+        sut.onAppInFront(false)
+        assertTrue(factory.sessions.single().toldInBackground)
+        advanceTimeBy(grace * 2)
+        assertEquals(1, factory.activeSessions().size)
+
+        sut.onAppInFront(true)
+        assertFalse(factory.sessions.single().toldInBackground)
     }
 
     @Test

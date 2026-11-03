@@ -165,6 +165,12 @@ class FakePeerdroidConnector : PeerdroidConnector {
         appBackgroundCount++
     }
 
+    val inFrontToldValues = mutableListOf<Boolean>()
+
+    override fun onAppInFront(inFront: Boolean) {
+        inFrontToldValues += inFront
+    }
+
     override fun recentEvents(connectionId: ConnectionIdHolder): List<LinkEvent> = recentEventsOf(connectionId)
 }
 

@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.cancellable
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.map
@@ -281,6 +282,12 @@ class IncomingRequestsDelegate @Inject constructor(
                 else -> Unit
             }
         }.launchIn(viewModelScope)
+        // In front of the person or not: said as soon as the recent apps screen opens, since an app closed there is
+        // killed some 50 ms after it stops, too soon to say anything then.
+        appLifecycleObserver.inFront
+            .filterNotNull()
+            .onEach { inFront -> peerdroidClient.onAppInFront(inFront) }
+            .launchIn(viewModelScope)
     }
 
     private fun terminatePeerdroid(reason: String) {

@@ -203,6 +203,11 @@ internal class CompositePeerdroidConnector(
         connectors.values.forEach { connector -> connector.onAppBackground() }
     }
 
+    override fun onAppInFront(inFront: Boolean) {
+        RadixConnectLog.i("🔀 app ${if (inFront) "in front" else "no longer in front"}: telling the transports")
+        connectors.values.forEach { connector -> connector.onAppInFront(inFront) }
+    }
+
     override suspend fun linkDiagnostics(): List<LinkDiagnostics> {
         val policy = currentPolicy()
         val statuses = peerConnectionStatus.first()
