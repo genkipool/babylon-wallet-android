@@ -12,6 +12,7 @@ import com.radixdlt.connect.iroh.IrohSessionConfig
 import com.radixdlt.connect.iroh.IrohSessionEvent
 import com.radixdlt.connect.iroh.RadixConnectIrohAndroid
 import com.radixdlt.connect.iroh.irohInstallLogSink
+import com.radixdlt.connect.iroh.irohLinkMemoryConnectedLately
 import com.radixdlt.connect.iroh.irohPublicRelayUrls
 import com.radixdlt.connect.iroh.irohValidateRelayUrl
 import com.radixdlt.sargon.RadixConnectPassword
@@ -43,6 +44,11 @@ internal class NativeIrohSessionFactory(
     override fun validateRelayUrl(relayUrl: String): String? = withNativeLibrary {
         initialiseLibrary()
         irohValidateRelayUrl(relayUrl)
+    }
+
+    override fun connectedLately(linkMemory: String): Boolean = withNativeLibrary {
+        initialiseLibrary()
+        irohLinkMemoryConnectedLately(linkMemory)
     }
 
     override suspend fun startWalletSession(

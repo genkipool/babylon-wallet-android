@@ -52,6 +52,7 @@ import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
@@ -140,6 +141,10 @@ internal class IrohPeerdroidConnector(
         // sessions start again (see restartAfterBackground).
         @Volatile
         var hasConnected = false
+
+        // Not connected lately, at a cold start: started once the live links are connected (see startsAfterLiveLinks).
+        @Volatile
+        var waitsForLiveLinks = false
     }
 
     // A message confirmed to the connector extension already, to hand over to the app.
@@ -204,6 +209,13 @@ internal class IrohPeerdroidConnector(
         restartSessions = { restartAfterBackground() }
     )
 
+    // A cold start (the app's process just started): the links connected in the last day start first, the others once
+    // those are connected, or after FIRST_LINKS_HEAD_START at most, as when the app comes back to the foreground.
+    @Volatile
+    private var coldStartOver = false
+    private val liveAtColdStart: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    private val dormantLinksScheduled = AtomicBoolean(false)
+
     // When the app last came to the foreground, per link not connected over iroh since.
     private val foregroundSince = ConcurrentHashMap<ConnectionIdHolder, Long>()
 
@@ -245,7 +257,15 @@ internal class IrohPeerdroidConnector(
                 else -> {
                     // A session from before the last terminate is being dropped by it: replace it now.
                     session?.let { stopSession(link, it, reason = "replaced by a new connection after a terminate") }
-                    startSession(link, connectionId, encryptionKey, requestGeneration, reason = "connect")
+                    if (startsAfterLiveLinks(connectionId)) {
+                        RadixConnectLog.i("🧊 ${connectionId.logId} iroh session start deferred: not connected lately, after the live links")
+                        link.waitsForLiveLinks = true
+                        link.resumeRequest = ResumeRequest(password = encryptionKey, generation = requestGeneration)
+                        startDormantLinksLater()
+                        Result.success(Unit)
+                    } else {
+                        startSession(link, connectionId, encryptionKey, requestGeneration, reason = "connect")
+                    }
                 }
             }
         }
@@ -402,6 +422,58 @@ internal class IrohPeerdroidConnector(
             }
         }
         updateWatching()
+    }
+
+    // During a cold start, whether the link [connectionId] waits for the live ones: its connector was not connected in
+    // the last day (or never). Starting every session at once makes each of them slower: a radio just woken up carries
+    // all their relay connections, address lookups and handshakes together (live links took 5-8 s instead of under
+    // one, measured with 7 such links out of 10). A link without a memory starts at once.
+    private suspend fun startsAfterLiveLinks(connectionId: ConnectionIdHolder): Boolean {
+        if (coldStartOver) return false
+        val memory = runCatchingCancellable { settings.irohLinkMemory(connectionId) }.getOrNull()
+        val waits = memory != null && !runCatching { sessionFactory.connectedLately(memory) }.getOrDefault(true)
+        if (!waits) liveAtColdStart += connectionId.id
+        return waits
+    }
+
+    // Starts the links a cold start held back once the live ones are connected, or after FIRST_LINKS_HEAD_START.
+    private fun startDormantLinksLater() {
+        if (!dormantLinksScheduled.compareAndSet(false, true)) return
+        applicationScope.launch(ioDispatcher) {
+            withTimeoutOrNull(FIRST_LINKS_HEAD_START) {
+                status.first { statuses ->
+                    liveAtColdStart.isNotEmpty() && liveAtColdStart.all { id -> statuses[id] == PeerConnectionStatus.OPEN }
+                }
+            }
+            coldStartOver = true
+            startWaitingDormantLinks()
+            updateWatching()
+        }
+    }
+
+    private suspend fun startWaitingDormantLinks() = coroutineScope {
+        links.forEach { (connectionId, link) ->
+            if (!link.waitsForLiveLinks) return@forEach
+            launch {
+                link.mutex.withLock {
+                    if (!link.waitsForLiveLinks) return@withLock
+                    link.waitsForLiveLinks = false
+                    val request = link.resumeRequest
+                    // Deleted, or being linked (it starts when the linking ends), meanwhile.
+                    if (link.pauseCount > 0 || request == null) return@withLock
+                    // In the background: it starts when the app comes back.
+                    if (backgroundStop.isStopped) {
+                        link.isStoppedForBackground = true
+                        return@withLock
+                    }
+                    link.resumeRequest = null
+                    // Not after a terminate that happened meanwhile.
+                    if (request.generation >= generation.get() && link.session == null) {
+                        startSession(link, connectionId, request.password, request.generation, reason = "after the live links")
+                    }
+                }
+            }
+        }
     }
 
     // The links that connected before (the connectors that are up) start first; the others once those are connected
@@ -690,6 +762,8 @@ internal class IrohPeerdroidConnector(
         }
         if (peerConnectionStatus == PeerConnectionStatus.OPEN) {
             links[session.connectionId]?.hasConnected = true
+            // A link connected: the radio is awake, and a link connected from now on starts at once.
+            coldStartOver = true
             // Kept at once: a process ended by the system stops no session, and the link must not look dormant next time.
             // Under the link's mutex, as deleting the link is: a memory is never written back after its link is deleted.
             applicationScope.launch(ioDispatcher) {

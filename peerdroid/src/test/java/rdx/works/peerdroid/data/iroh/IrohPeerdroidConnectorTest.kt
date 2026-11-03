@@ -650,6 +650,76 @@ class IrohPeerdroidConnectorTest {
         assertEquals("connection check (network change)", sut.recentEvents(idB).last().description)
     }
 
+    // Link B's connector has not been connected in the last day.
+    private fun bIsDormant() {
+        settings.linkMemories[idB.id] = DORMANT_MEMORY
+        factory.staleMemories += DORMANT_MEMORY
+    }
+
+    @Test
+    fun `starting from scratch, a dormant link starts once the live ones are connected`() = runTest {
+        bIsDormant()
+        val sut = connector()
+        collector = collectingJob(sut)
+
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        assertTrue(sut.connectToConnectorExtension(transportProfile, passwordB).isSuccess)
+        runCurrent()
+        assertEquals(listOf(idA), factory.sessions.map { it.connectionId })
+
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        assertEquals(listOf(idA, idB), factory.sessions.map { it.connectionId })
+    }
+
+    @Test
+    fun `starting from scratch, a dormant link waits for the live ones a few seconds at most`() = runTest {
+        bIsDormant()
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        runCurrent()
+
+        advanceTimeBy(2_900)
+        assertEquals(listOf(idA), factory.sessions.map { it.connectionId })
+        advanceTimeBy(200)
+
+        assertEquals(listOf(idA, idB), factory.sessions.map { it.connectionId })
+    }
+
+    @Test
+    fun `once started, a dormant link connects at once`() = runTest {
+        bIsDormant()
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        runCurrent()
+        // A link connected: the cold start is over.
+        factory.sessions.single().emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        advanceTimeBy(3_100)
+
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+
+        assertEquals(listOf(idA, idB), factory.sessions.map { it.connectionId })
+    }
+
+    @Test
+    fun `a dormant link deleted while it waits never starts`() = runTest {
+        bIsDormant()
+        val sut = connector()
+        collector = collectingJob(sut)
+        sut.connectToConnectorExtension(transportProfile, passwordA)
+        sut.connectToConnectorExtension(transportProfile, passwordB)
+        runCurrent()
+
+        sut.deleteConnector(idB)
+        advanceTimeBy(3_100)
+
+        assertEquals(listOf(idA), factory.sessions.map { it.connectionId })
+    }
+
     @Test
     fun `coming back to the foreground makes every session check its connection, even a connected one`() = runTest {
         val sut = connector()
@@ -874,5 +944,10 @@ class IrohPeerdroidConnectorTest {
         collector = collectingJob(sut)
         runCurrent()
         assertEquals(listOf(DataChannelWrapperEvent.MessageFromRemoteConnectionId(idA, "{\"interactionId\":\"1\"}")), received)
+    }
+
+    private companion object {
+        // What the fake library reads as not connected lately.
+        const val DORMANT_MEMORY = "{\"v\":1,\"lastConnected\":1}"
     }
 }

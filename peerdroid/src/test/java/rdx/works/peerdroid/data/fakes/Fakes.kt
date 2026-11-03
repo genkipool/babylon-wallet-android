@@ -272,6 +272,9 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
 
     val sessions = mutableListOf<FakeIrohSession>()
     var startError: Exception? = null
+
+    // The link memories the library would read as not connected lately.
+    val staleMemories = mutableSetOf<String>()
     var validationError: Exception? = null
 
     fun sessionsOf(password: RadixConnectPassword) = sessions.filter { it.connectionId == ConnectionIdHolder(password) }
@@ -294,6 +297,8 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
         return FakeIrohSession(connectionId = ConnectionIdHolder(password), relayUrl = relayUrl, startedWithMemory = linkMemory)
             .also { sessions += it }
     }
+
+    override fun connectedLately(linkMemory: String): Boolean = linkMemory !in staleMemories
 
     companion object {
         const val PUBLIC_RELAY = "https://public.relay.example.com"

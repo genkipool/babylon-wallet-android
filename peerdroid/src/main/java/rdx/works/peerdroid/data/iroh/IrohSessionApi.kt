@@ -38,6 +38,12 @@ internal interface IrohSessionFactory : IrohRelayConfig {
         relayUrl: String?,
         linkMemory: String? = null
     ): IrohSessionHandle
+
+    /**
+     * Whether the link whose memory is [linkMemory] was connected in the last day, as the library reads it (an
+     * unreadable memory counts as connected lately).
+     */
+    fun connectedLately(linkMemory: String): Boolean
 }
 
 /**
