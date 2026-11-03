@@ -2,8 +2,10 @@ package rdx.works.peerdroid.data.iroh
 
 import com.radixdlt.sargon.P2pLink
 import com.radixdlt.sargon.P2pTransportProfile
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -30,13 +32,16 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Links a connector extension over iroh: starts a wallet session for the scanned password, waits until the
  * extension's pairing popup (which runs the connector end of the same link) is connected, and lets the caller send
- * the `linkClient` message through [sendMessage]. The session is closed once the linking completes or fails.
+ * the `linkClient` message through [sendMessage]. The linking is over as soon as it completes or fails; the session
+ * is then closed in [closingScope], since closing waits for its connection to drain (about three round trips), which
+ * nobody has to wait for. The regular session of the link stays paused until that close is done (same endpoint key).
  */
 internal class IrohPeerdroidLink(
     private val sessionFactory: IrohSessionFactory,
     private val irohConnector: IrohConnector,
     private val settings: RadixConnectTransportSettings,
     private val ioDispatcher: CoroutineDispatcher,
+    private val closingScope: CoroutineScope,
     private val connectTimeout: Duration = CONNECT_TIMEOUT
 ) : PeerdroidLink {
 
@@ -56,13 +61,29 @@ internal class IrohPeerdroidLink(
         p2pLink: P2pLink,
         p2pTransportProfile: P2pTransportProfile,
         connectionListener: PeerdroidLink.ConnectionListener
-    ): Result<Unit> = withContext(ioDispatcher) {
+    ): Result<Unit> {
         val connectionId = ConnectionIdHolder(p2pLink)
         RadixConnectLog.d("🧊 ${connectionId.logId} start linking over iroh", tag = LINKING_TAG)
+        val outcome = CompletableDeferred<Result<Unit>>()
         // The linking session has the same endpoint key as the regular session of this link (when re-linking an
-        // existing connector, or when the link is saved before this session is closed): keep that one stopped.
-        irohConnector.withSessionPaused(connectionId) {
-            link(p2pLink = p2pLink, connectionId = connectionId, connectionListener = connectionListener)
+        // existing connector, or when the link is saved before this session is closed): keep that one stopped until
+        // the linking session is closed, which outlasts the linking itself.
+        val linking = closingScope.launch(ioDispatcher) {
+            irohConnector.withSessionPaused(connectionId) {
+                link(p2pLink = p2pLink, connectionId = connectionId, connectionListener = connectionListener, onOutcome = {
+                    outcome.complete(it)
+                })
+            }
+        }
+        // No outcome if the linking ended otherwise (cancelled, or a failure of the pause itself).
+        linking.invokeOnCompletion { cause ->
+            outcome.complete(Result.failure(cause ?: IllegalStateException("the iroh linking ended without an outcome")))
+        }
+        return try {
+            outcome.await()
+        } catch (cancelled: CancellationException) {
+            linking.cancel()
+            throw cancelled
         }
     }
 
@@ -90,31 +111,37 @@ internal class IrohPeerdroidLink(
     private suspend fun link(
         p2pLink: P2pLink,
         connectionId: ConnectionIdHolder,
-        connectionListener: PeerdroidLink.ConnectionListener
-    ): Result<Unit> {
+        connectionListener: PeerdroidLink.ConnectionListener,
+        onOutcome: (Result<Unit>) -> Unit
+    ) {
         val handle = runCatchingCancellable {
             val relayUrl = sessionFactory.resolveRelayUrl(settings.irohRelayUrl.first())
             sessionFactory.startWalletSession(password = p2pLink.connectionPassword, relayUrl = relayUrl)
         }.getOrElse { error ->
             RadixConnectLog.w("🧊 ${connectionId.logId} failed to start the iroh linking session: ${error.describe()}", tag = LINKING_TAG)
-            return Result.failure(error)
+            onOutcome(Result.failure(error))
+            return
         }
 
-        return completeLinking(
+        completeLinking(
             session = LinkingSession(connectionId = connectionId.id, handle = handle),
-            connectionListener = connectionListener
+            connectionListener = connectionListener,
+            onOutcome = onOutcome
         )
     }
 
     private suspend fun completeLinking(
         session: LinkingSession,
-        connectionListener: PeerdroidLink.ConnectionListener
-    ): Result<Unit> = coroutineScope {
+        connectionListener: PeerdroidLink.ConnectionListener,
+        onOutcome: (Result<Unit>) -> Unit
+    ): Unit = coroutineScope {
         val isConnected = CompletableDeferred<Boolean>()
         // The one reader of the session's events, until the session is shut down.
         launch { readEvents(session, isConnected) }
         try {
-            completeLinkingOnceConnected(session, isConnected, connectionListener)
+            val result = completeLinkingOnceConnected(session, isConnected, connectionListener)
+            linkingSession.compareAndSet(session, null)
+            onOutcome(result)
         } finally {
             linkingSession.compareAndSet(session, null)
             shutDown(session.handle)

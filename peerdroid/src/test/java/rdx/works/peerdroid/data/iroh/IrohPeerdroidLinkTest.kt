@@ -53,6 +53,7 @@ class IrohPeerdroidLinkTest {
         irohConnector = irohConnector,
         settings = settings,
         ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        closingScope = backgroundScope,
         connectTimeout = connectTimeout
     )
 
@@ -151,7 +152,8 @@ class IrohPeerdroidLinkTest {
             sessionFactory = factory,
             irohConnector = connector,
             settings = settings,
-            ioDispatcher = UnconfinedTestDispatcher(testScheduler)
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+            closingScope = backgroundScope
         )
 
         val messageSent = CompletableDeferred<Unit>()
@@ -244,6 +246,32 @@ class IrohPeerdroidLinkTest {
 
         assertEquals(error, result.await().exceptionOrNull())
         assertTrue(factory.sessions.single().isShutDown)
+    }
+
+    @Test
+    fun `the linking is over once confirmed, while its session closes in the background with the link paused`() = runTest {
+        val sut = link()
+
+        val result = async {
+            sut.addConnection(p2pLink, transportProfile, listener { id -> sut.sendMessage(id, linkClient) })
+        }
+        runCurrent()
+        val session = factory.sessions.single()
+        // Closing waits for the connection to drain.
+        val drained = CompletableDeferred<Unit>()
+        session.shutdownGate = drained
+        session.emit(IrohEvent.StateChanged(IrohConnectionStatus.CONNECTED))
+        runCurrent()
+
+        assertTrue(result.isCompleted)
+        assertTrue(result.await().isSuccess)
+        assertTrue(session.isShutDown)
+        assertTrue("the regular session waits for the close", irohConnector.resumedIds.isEmpty())
+
+        drained.complete(Unit)
+        runCurrent()
+
+        assertEquals(listOf(connectionId), irohConnector.resumedIds)
     }
 
     @Test

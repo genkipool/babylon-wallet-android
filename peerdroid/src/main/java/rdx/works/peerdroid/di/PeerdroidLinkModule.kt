@@ -39,12 +39,15 @@ object PeerdroidLinkModule {
     internal fun provideIrohPeerdroidLink(
         irohTransportComponents: IrohTransportComponents,
         settings: RadixConnectTransportSettings,
+        @ApplicationScope applicationScope: CoroutineScope,
         @IoDispatcher ioDispatcher: CoroutineDispatcher
     ): PeerdroidLink = IrohPeerdroidLink(
         sessionFactory = irohTransportComponents.sessionFactory,
         irohConnector = irohTransportComponents.connector,
         settings = settings,
-        ioDispatcher = ioDispatcher
+        ioDispatcher = ioDispatcher,
+        // The linking session closes after the linking screen (and its view model) may be gone.
+        closingScope = applicationScope
     )
 
     /**
