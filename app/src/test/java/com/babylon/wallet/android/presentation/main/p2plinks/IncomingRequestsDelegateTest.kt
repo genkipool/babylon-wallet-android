@@ -40,6 +40,10 @@ class IncomingRequestsDelegateTest {
     private val peerdroidClient = FakePeerdroidClient()
     private val lifecycleObserver = object : AppLifecycleObserver {
         override val lifecycleEvents = MutableSharedFlow<Lifecycle.Event>()
+        override val inFront = MutableStateFlow<Boolean?>(null)
+        override fun onTopResumedActivityChanged(activity: Any, isTop: Boolean) {
+            inFront.value = isTop
+        }
     }
     // Like the real ones, these flows never complete: completing would terminate the connections.
     private val p2pLinksRepository = mockk<P2PLinksRepository> {
@@ -93,7 +97,7 @@ class IncomingRequestsDelegateTest {
     }
 
     @Test
-    fun `coming to the foreground without any connection checks the iroh connections and reconnects every link`() = runTest {
+    fun `coming to the foreground without any connection leaves the recovery to the transports, cutting nothing`() = runTest {
         peerdroidClient.hasConnection.value = false
         startDelegate()
 
@@ -101,8 +105,27 @@ class IncomingRequestsDelegateTest {
         runCurrent()
 
         assertEquals(1, peerdroidClient.appForegroundCount)
-        assertEquals(1, peerdroidClient.terminateCount)
-        assertEquals(2, peerdroidClient.connectCount)
+        // Each transport recovers its own connections: terminating them would cut the iroh sessions just restarted.
+        assertEquals(0, peerdroidClient.terminateCount)
+        assertEquals(1, peerdroidClient.connectCount)
+    }
+
+    @Test
+    fun `leaving the front and coming back is told to the transports, before the background`() = runTest {
+        startDelegate()
+        // Nothing is told before it is known.
+        assertEquals(emptyList<Boolean>(), peerdroidClient.inFrontToldValues)
+
+        // The recent apps screen opened: the app is still resumed, but no longer in front.
+        lifecycleObserver.inFront.value = false
+        runCurrent()
+        assertEquals(listOf(false), peerdroidClient.inFrontToldValues)
+        assertEquals(0, peerdroidClient.appBackgroundCount)
+
+        lifecycleObserver.inFront.value = true
+        runCurrent()
+        assertEquals(listOf(false, true), peerdroidClient.inFrontToldValues)
+        assertEquals(0, peerdroidClient.appForegroundCount)
     }
 
     @Test
@@ -153,6 +176,12 @@ class IncomingRequestsDelegateTest {
 
         override fun onAppBackground() {
             appBackgroundCount++
+        }
+
+        val inFrontToldValues = mutableListOf<Boolean>()
+
+        override fun onAppInFront(inFront: Boolean) {
+            inFrontToldValues += inFront
         }
     }
 }
