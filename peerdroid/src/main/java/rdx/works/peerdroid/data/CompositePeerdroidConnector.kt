@@ -1,7 +1,10 @@
 package rdx.works.peerdroid.data
 
+import com.radixdlt.sargon.P2pLinkStatus
 import com.radixdlt.sargon.P2pTransportProfile
+import com.radixdlt.sargon.RadixConnectMessageDeduplicator
 import com.radixdlt.sargon.RadixConnectPassword
+import com.radixdlt.sargon.p2pLinkStatusMerge
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -36,8 +39,8 @@ import java.util.concurrent.ConcurrentHashMap
  * it changes at runtime.
  *
  * - Incoming messages of all transports are merged. A message that arrives again (the connector extension sends it
- *   again when its confirmation got lost, possibly over the other transport) is dropped: see
- *   [IncomingMessageDeduplicator].
+ *   again when its confirmation got lost, possibly over the other transport) is dropped: see Sargon's
+ *   [RadixConnectMessageDeduplicator].
  * - The status of a connector merges the statuses of its transports: [PeerConnectionStatus.OPEN] if any is open,
  *   else [PeerConnectionStatus.CONNECTING] if any is connecting, else [PeerConnectionStatus.CLOSED].
  * - A message is sent once per connector: over its connected transports first, in [PeerdroidTransport] order (iroh
@@ -75,7 +78,7 @@ internal class CompositePeerdroidConnector(
 
     private val events = LinkEventLog()
     private val logThrottle = LogThrottle()
-    private val deduplicator = IncomingMessageDeduplicator(monotonicMillis = monotonicMillis)
+    private val deduplicator = RadixConnectMessageDeduplicator()
 
     override val anyChannelConnected: Flow<Boolean> = combine(
         activePolicy,
@@ -148,7 +151,7 @@ internal class CompositePeerdroidConnector(
                 RadixConnectLog.w("🔀 ${connectionId.logId} failed to forget the link: ${error.javaClass.simpleName}")
             }
         events.forget(connectionId)
-        deduplicator.forget(connectionId)
+        deduplicator.forget(connectionId.id)
         logThrottle.forget(connectionId.id)
     }
 
@@ -218,7 +221,7 @@ internal class CompositePeerdroidConnector(
                     connectionId = connectionId.id,
                     status = statuses[connectionId.id],
                     transports = policy.transportsFor(connectionId)
-                        .sortedBy { it.ordinal }
+                        .inPreferenceOrder()
                         .mapNotNull { transport -> connectors[transport]?.diagnostics(connectionId) },
                     // Every transport's, even one the link no longer uses: what happened to it still explains a lot.
                     recentEvents = (events.recent(connectionId) + connectors.values.flatMap { it.recentEvents(connectionId) })
@@ -235,7 +238,8 @@ internal class CompositePeerdroidConnector(
         val connectedTransports = transports.filter { transport ->
             connectors[transport]?.peerConnectionStatus?.first()?.get(connectorId) == PeerConnectionStatus.OPEN
         }
-        val orderedTransports = transports.sortedWith(compareBy<PeerdroidTransport> { it !in connectedTransports }.thenBy { it.ordinal })
+        // The connected ones first, each group in Sargon's order of preference.
+        val orderedTransports = connectedTransports.inPreferenceOrder() + (transports - connectedTransports.toSet()).inPreferenceOrder()
         val messageDescription = describeMessage(message)
         val startedAt = monotonicMillis()
 
@@ -299,22 +303,29 @@ internal class CompositePeerdroidConnector(
         val message = event.messageInJsonString
         val messageDescription = describeMessage(message)
         // Only an interaction can be told apart from another one that happens to have the same contents.
-        val previous = interactionIdOf(message)?.let { deduplicator.previousSighting(connectionId, message, transport) }
+        // Only an interaction can be told apart from another one that happens to have the same contents (Sargon's rule).
+        val previous = deduplicator.previousSighting(
+            linkId = connectionId.id,
+            message = message,
+            transport = transport.toSargon(),
+            nowMs = monotonicMillis().toULong()
+        )
         if (previous == null) {
             RadixConnectLog.i("🔀 ${connectionId.logId} received $messageDescription over ${transport.logName}")
             return true
         }
 
-        val agoMs = monotonicMillis() - previous.atMillis
+        val agoMs = monotonicMillis() - previous.atMs.toLong()
+        val previousTransport = PeerdroidTransport.from(previous.transport)
         logThrottle.log(
             connectionId.id,
             "🔀 ${connectionId.logId} dropped a duplicate of $messageDescription over ${transport.logName}: " +
-                "first received over ${previous.transport.logName} $agoMs ms earlier"
+                "first received over ${previousTransport.logName} $agoMs ms earlier"
         ) { line -> RadixConnectLog.w(line) }
         events.record(
             connectionId,
             SOURCE_LINK,
-            "duplicate message over ${transport.logName} dropped (first received over ${previous.transport.logName})"
+            "duplicate message over ${transport.logName} dropped (first received over ${previousTransport.logName})"
         )
         return false
     }
@@ -391,7 +402,7 @@ internal class CompositePeerdroidConnector(
         connectionId: ConnectionIdHolder,
         request: LinkRequest
     ): Result<Unit> {
-        val targets = transports.sortedBy { it.ordinal }.mapNotNull { transport -> connectors[transport]?.let { transport to it } }
+        val targets = transports.inPreferenceOrder().mapNotNull { transport -> connectors[transport]?.let { transport to it } }
         if (targets.isEmpty()) {
             RadixConnectLog.e("🔀 ${connectionId.logId} could not connect: no transport is available")
             return Result.failure(IllegalStateException("no transport is available for this link"))
@@ -475,9 +486,10 @@ internal class CompositePeerdroidConnector(
         }
     }
 
-    private suspend fun transportStatuses(connectorId: String): String = connectors.entries
-        .sortedBy { (transport, _) -> transport.ordinal }
-        .map { (transport, connector) -> "${transport.logName}=${connector.peerConnectionStatus.first()[connectorId].describe()}" }
+    private suspend fun transportStatuses(connectorId: String): String = connectors.keys.inPreferenceOrder()
+        .map { transport ->
+            "${transport.logName}=${connectors.getValue(transport).peerConnectionStatus.first()[connectorId].describe()}"
+        }
         .joinToString()
 
     // Requires the mutex.
@@ -494,7 +506,7 @@ internal class CompositePeerdroidConnector(
     private fun TransportPolicy.describeFor(connectionId: ConnectionIdHolder): String =
         "mode=${mode.name.lowercase()}, irohCapable=${connectionId.id in irohCapableConnectionIds}"
 
-    private fun Collection<PeerdroidTransport>.logNames(): List<String> = sortedBy { it.ordinal }.map { it.logName }
+    private fun Collection<PeerdroidTransport>.logNames(): List<String> = inPreferenceOrder().map { it.logName }
 
     private fun PeerConnectionStatus?.describe(): String = this?.name?.lowercase() ?: "not running"
 
@@ -504,14 +516,25 @@ internal class CompositePeerdroidConnector(
         private const val MAX_REPORTED_EVENTS = 10
         private const val NANOS_PER_MILLI = 1_000_000L
 
+        /**
+         * The status of each connector from the statuses of its transports (Sargon's rule: open if any is open, else
+         * connecting if any is connecting, else closed).
+         */
         internal fun mergeStatuses(statuses: List<Map<String, PeerConnectionStatus>>): Map<String, PeerConnectionStatus> =
             statuses.flatMap { it.keys }.toSet().associateWith { connectorId ->
-                val connectorStatuses = statuses.mapNotNull { it[connectorId] }
-                when {
-                    PeerConnectionStatus.OPEN in connectorStatuses -> PeerConnectionStatus.OPEN
-                    PeerConnectionStatus.CONNECTING in connectorStatuses -> PeerConnectionStatus.CONNECTING
-                    else -> PeerConnectionStatus.CLOSED
-                }
+                p2pLinkStatusMerge(statuses.mapNotNull { it[connectorId]?.toSargon() }).toPeerConnectionStatus()
             }
+
+        private fun PeerConnectionStatus.toSargon(): P2pLinkStatus = when (this) {
+            PeerConnectionStatus.OPEN -> P2pLinkStatus.OPEN
+            PeerConnectionStatus.CONNECTING -> P2pLinkStatus.CONNECTING
+            PeerConnectionStatus.CLOSED -> P2pLinkStatus.CLOSED
+        }
+
+        private fun P2pLinkStatus.toPeerConnectionStatus(): PeerConnectionStatus = when (this) {
+            P2pLinkStatus.OPEN -> PeerConnectionStatus.OPEN
+            P2pLinkStatus.CONNECTING -> PeerConnectionStatus.CONNECTING
+            P2pLinkStatus.CLOSED -> PeerConnectionStatus.CLOSED
+        }
     }
 }

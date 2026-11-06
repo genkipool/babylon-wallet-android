@@ -34,6 +34,7 @@ import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CompositePeerdroidConnectorTest {
@@ -642,7 +643,7 @@ class CompositePeerdroidConnectorTest {
         val message = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "abc"))
 
         iroh.messages.emit(message)
-        advanceTimeBy(IncomingMessageDeduplicator.DEFAULT_WINDOW_MS.milliseconds)
+        advanceTimeBy(SARGON_DEDUPLICATION_WINDOW)
         iroh.messages.emit(message)
         runCurrent()
 
@@ -768,3 +769,6 @@ class CompositePeerdroidConnectorTest {
         assertNull(logs.lines.firstOrNull { password in it.message || idA in it.message })
     }
 }
+
+// Sargon's RadixConnectMessageDeduplicator window.
+private val SARGON_DEDUPLICATION_WINDOW = 120.seconds

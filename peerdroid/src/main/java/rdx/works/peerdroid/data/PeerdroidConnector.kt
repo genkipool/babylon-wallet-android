@@ -5,6 +5,7 @@ package rdx.works.peerdroid.data
 import android.content.Context
 import android.os.SystemClock
 import com.radixdlt.sargon.P2pTransportProfile
+import com.radixdlt.sargon.RadixConnectHeldRequests
 import com.radixdlt.sargon.RadixConnectPassword
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CompletableDeferred
@@ -128,8 +129,9 @@ internal class PeerdroidConnectorImpl(
     // One DataChannel for each CE (browser) and CE will forward the messages to the right client (dApp) based on the request id.
     private val mapOfDataChannels = ConcurrentHashMap<ConnectionIdHolder, DataChannelHolder>()
 
-    // The requests the app took from each link and has not answered, told to its connector on every channel.
-    private val held = HeldRequests()
+    // The requests the app took from each link and has not answered, told to its connector on every channel (Sargon
+    // reads them from the messages). Over iroh the library does the same by itself.
+    private val held = RadixConnectHeldRequests()
 
     // Every open data channel's reader, all handing their messages to dataChannelMessagesFromRemoteClients.
     private val readers = DataChannelReaders(applicationScope + ioDispatcher)
@@ -314,7 +316,7 @@ internal class PeerdroidConnectorImpl(
                     ?.dataChannel
                     ?.sendMessage(message)
                     ?: Result.failure(MessageNotSentException("failed to send message to CE because data channel doesn't exist"))
-                result.onSuccess { held.sent(connectionIdHolder, message) }
+                result.onSuccess { held.sent(connectionIdHolder.id, message) }
                 result.onFailure { error ->
                     // The size only: never the contents.
                     recordFailure(connectionIdHolder, "failed to send a message (${message.length} chars): ${error.describe()}")
@@ -511,7 +513,7 @@ internal class PeerdroidConnectorImpl(
                                     recordFailure(connectionId, "data channel error (invalid or unverified message)")
                                 }
                                 if (dataChannelEvent is DataChannelWrapperEvent.MessageFromRemoteConnectionId) {
-                                    held.took(connectionId, dataChannelEvent.messageInJsonString)
+                                    held.took(connectionId.id, dataChannelEvent.messageInJsonString)
                                 }
                             }
                         )
@@ -527,7 +529,7 @@ internal class PeerdroidConnectorImpl(
                         // sends again one the app lost with its process), and whether it is in the background.
                         applicationScope.launch(ioDispatcher) {
                             delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
-                            dataChannel.sendMessage(held.inventoryMessage(connectionId))
+                            dataChannel.sendMessage(held.inventoryMessage(connectionId.id))
                             if (appInBackground) dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
                         }
                     }

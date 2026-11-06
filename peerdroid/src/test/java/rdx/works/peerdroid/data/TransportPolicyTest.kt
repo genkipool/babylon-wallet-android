@@ -39,9 +39,9 @@ class TransportPolicyTest {
 
     @Test
     fun `linking tries the transports of the mode`() {
-        assertEquals(setOf(IROH, WEBRTC), policy(RadixConnectTransport.AUTOMATIC).linkingTransports())
-        assertEquals(setOf(WEBRTC), policy(RadixConnectTransport.WEBRTC).linkingTransports())
-        assertEquals(setOf(IROH), policy(RadixConnectTransport.IROH).linkingTransports())
+        assertEquals(listOf(IROH, WEBRTC), policy(RadixConnectTransport.AUTOMATIC).linkingTransports())
+        assertEquals(listOf(WEBRTC), policy(RadixConnectTransport.WEBRTC).linkingTransports())
+        assertEquals(listOf(IROH), policy(RadixConnectTransport.IROH).linkingTransports())
     }
 
     @Test

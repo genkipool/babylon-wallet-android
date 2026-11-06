@@ -5,6 +5,7 @@ import rdx.works.peerdroid.data.RadixConnectLog
 import rdx.works.peerdroid.data.runCatchingCancellable
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
+import kotlin.time.Duration
 
 /**
  * Relay settings of the iroh library. The only iroh type the app sees (for the debug settings).
@@ -40,10 +41,16 @@ internal interface IrohSessionFactory : IrohRelayConfig {
     ): IrohSessionHandle
 
     /**
-     * Whether the link whose memory is [linkMemory] was connected in the last day, as the library reads it (an
-     * unreadable memory counts as connected lately).
+     * Whether a link whose stored memory is [linkMemory] (null for a new link) starts at once when many links start
+     * together: the library's rule (new links and links connected lately do; an unreadable memory counts as connected
+     * lately). The others start once those are connected, or after [laterLinksHeadStart] at most.
      */
-    fun connectedLately(linkMemory: String): Boolean
+    fun startsAtOnce(linkMemory: String?): Boolean
+
+    /**
+     * How long, at most, the links that do not start at once wait for the others: the library's value.
+     */
+    val laterLinksHeadStart: Duration
 }
 
 /**

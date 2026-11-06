@@ -1,8 +1,6 @@
 package rdx.works.peerdroid.data
 
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
+import com.radixdlt.sargon.radixConnectMessageInteractionId
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.shortId
@@ -60,14 +58,9 @@ internal fun describeMessage(message: String): String = "interaction=${interacti
 
 /**
  * The top-level `interactionId` of a wallet interaction or a ledger message, or null when there is none. Only an id
- * that looks like one is returned, so that nothing else from the message can end up in a log.
+ * that looks like one is returned (Sargon's rule), so that nothing else from the message can end up in a log.
  */
-internal fun interactionIdOf(message: String): String? = runCatching {
-    val interactionId = (Json.parseToJsonElement(message) as? JsonObject)?.get(INTERACTION_ID_KEY) as? JsonPrimitive
-    interactionId?.takeIf { it.isString }?.content
-}.getOrNull()?.takeIf { id ->
-    id.length in 1..MAX_INTERACTION_ID_LENGTH && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
-}
+internal fun interactionIdOf(message: String): String? = radixConnectMessageInteractionId(message)
 
 /**
  * Why a message was not sent, in a few words: whether it may have reached the connector extension (only a message
@@ -89,8 +82,6 @@ internal fun Throwable.describe(): String = "${javaClass.simpleName} ${message.o
  */
 internal fun String.redactIpAddresses(): String = replace(IPV4_ADDRESS, IP_PLACEHOLDER).replace(IPV6_ADDRESS, IP_PLACEHOLDER)
 
-private const val INTERACTION_ID_KEY = "interactionId"
-private const val MAX_INTERACTION_ID_LENGTH = 64
 private const val IP_PLACEHOLDER = "<ip>"
 
 private val IPV4_ADDRESS = Regex("""(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\w.])""")

@@ -12,7 +12,8 @@ import com.radixdlt.connect.iroh.IrohSessionConfig
 import com.radixdlt.connect.iroh.IrohSessionEvent
 import com.radixdlt.connect.iroh.RadixConnectIrohAndroid
 import com.radixdlt.connect.iroh.irohInstallLogSink
-import com.radixdlt.connect.iroh.irohLinkMemoryConnectedLately
+import com.radixdlt.connect.iroh.irohLaterLinksHeadStartMs
+import com.radixdlt.connect.iroh.irohLinkStartsAtOnce
 import com.radixdlt.connect.iroh.irohPublicRelayUrls
 import com.radixdlt.connect.iroh.irohValidateRelayUrl
 import com.radixdlt.sargon.RadixConnectPassword
@@ -24,6 +25,8 @@ import rdx.works.peerdroid.domain.IrohPath
 import rdx.works.peerdroid.domain.IrohSessionDiagnostics
 import rdx.works.peerdroid.domain.MessageNotSentException
 import timber.log.Timber
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * [IrohSessionFactory] backed by the radix-connect-iroh native library.
@@ -46,9 +49,13 @@ internal class NativeIrohSessionFactory(
         irohValidateRelayUrl(relayUrl)
     }
 
-    override fun connectedLately(linkMemory: String): Boolean = withNativeLibrary {
+    override fun startsAtOnce(linkMemory: String?): Boolean = withNativeLibrary {
         initialiseLibrary()
-        irohLinkMemoryConnectedLately(linkMemory)
+        irohLinkStartsAtOnce(linkMemory)
+    }
+
+    override val laterLinksHeadStart: Duration by lazy {
+        withNativeLibrary { irohLaterLinksHeadStartMs().toLong().milliseconds }
     }
 
     override suspend fun startWalletSession(

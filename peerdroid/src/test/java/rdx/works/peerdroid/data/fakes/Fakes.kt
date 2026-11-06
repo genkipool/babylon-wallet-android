@@ -31,6 +31,8 @@ import rdx.works.peerdroid.domain.LinkEvent
 import rdx.works.peerdroid.domain.MessageNotSentException
 import rdx.works.peerdroid.domain.PeerConnectionStatus
 import rdx.works.peerdroid.domain.TransportDiagnostics
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 fun password(seed: Int): RadixConnectPassword = RadixConnectPassword(
     value = Exactly32Bytes.init(ByteArray(32) { index -> (seed + index).toByte() }.toBagOfBytes())
@@ -304,7 +306,9 @@ internal class FakeIrohSessionFactory : IrohSessionFactory {
             .also { sessions += it }
     }
 
-    override fun connectedLately(linkMemory: String): Boolean = linkMemory !in staleMemories
+    override fun startsAtOnce(linkMemory: String?): Boolean = linkMemory == null || linkMemory !in staleMemories
+
+    override val laterLinksHeadStart: Duration = 3.seconds
 
     companion object {
         const val PUBLIC_RELAY = "https://public.relay.example.com"

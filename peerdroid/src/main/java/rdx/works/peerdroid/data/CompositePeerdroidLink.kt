@@ -1,7 +1,13 @@
 package rdx.works.peerdroid.data
 
 import com.radixdlt.sargon.P2pLink
+import com.radixdlt.sargon.P2pLinkingLoserAction
+import com.radixdlt.sargon.P2pLinkingRace
+import com.radixdlt.sargon.P2pLinkingStep
 import com.radixdlt.sargon.P2pTransportProfile
+import com.radixdlt.sargon.p2pLinkingLoserAction
+import com.radixdlt.sargon.p2pLinkingMayGoOnAfterLinking
+import com.radixdlt.sargon.p2pLinkingPreferredTransportGraceMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -15,7 +21,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
@@ -26,7 +31,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.time.Duration
-import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * The linking was completed over another transport (or abandoned): the transport that reported it must close its
@@ -38,8 +43,8 @@ internal class LinkingSupersededException(message: String) : IllegalStateExcepti
  * The [PeerdroidLink] the app uses: links a connector extension over the transports of
  * [TransportPolicy.linkingTransports], concurrently.
  *
- * Which transport completes the linking (and is the one [sendMessage] uses) follows the [PeerdroidTransport] order of
- * preference, iroh first:
+ * Which transport completes the linking (and is the one [sendMessage] uses) is decided by Sargon's [P2pLinkingRace],
+ * from the order of preference of the transports, iroh first:
  * - iroh connecting first wins at once.
  * - WebRTC connecting first while iroh is still trying waits up to [PREFERRED_TRANSPORT_GRACE] for iroh: iroh wins if
  *   it connects meanwhile; WebRTC wins once the grace period is over, or as soon as the iroh attempt ends.
@@ -79,7 +84,7 @@ internal class CompositePeerdroidLink(
             irohCapableConnectionIds = settings.irohCapableConnectionIds.first()
         )
         val wasIrohCapable = connectionId.id in policy.irohCapableConnectionIds
-        val transports = policy.linkingTransports().filter { it in links.keys }.sortedBy { it.ordinal }
+        val transports = policy.linkingTransports().filter { it in links.keys }
         RadixConnectLog.i(
             "🔗 ${connectionId.logId} linking started: transports=${transports.map { it.logName }}, " +
                 "mode=${policy.mode.name.lowercase()}, irohCapable=$wasIrohCapable",
@@ -153,7 +158,12 @@ internal class CompositePeerdroidLink(
 
         val connectedTransports: MutableSet<PeerdroidTransport> = ConcurrentHashMap.newKeySet()
 
-        // The transport that completes the linking, decided once; null when the linking was abandoned meanwhile.
+        // Sargon decides which transport completes the linking; this follows its decision, null when the linking was
+        // abandoned meanwhile.
+        private val race = P2pLinkingRace(
+            transports = transports.map { it.toSargon() },
+            graceMs = preferredTransportGrace.inWholeMilliseconds.toULong()
+        )
         private val decision = CompletableDeferred<PeerdroidTransport?>()
 
         private val isCompletionStarted = AtomicBoolean(false)
@@ -185,7 +195,7 @@ internal class CompositePeerdroidLink(
             connectionListener: PeerdroidLink.ConnectionListener
         ): Result<Unit> = coroutineScope {
             raceJob = coroutineContext.job
-            val leastPreferred = transports.maxOfOrNull { it.ordinal }
+            val sargonTransports = transports.map { it.toSargon() }
             transports.forEach { transport ->
                 val link = links.getValue(transport).value
                 val listener = object : PeerdroidLink.ConnectionListener {
@@ -193,13 +203,14 @@ internal class CompositePeerdroidLink(
                         onConnected(transport, link, onWon, connectionId, connectionListener)
                 }
                 // A transport that may lose to a less preferred one may go on after the race: it runs outside of it.
-                val outside = transport.ordinal != leastPreferred
+                val outside = p2pLinkingMayGoOnAfterLinking(transport.toSargon(), sargonTransports)
                 if (outside) runOutside += transport
                 val scope = if (outside) learningScope else this
                 attempts[transport] = scope.async(start = CoroutineStart.LAZY) {
                     attempt(transport) { link.addConnection(p2pLink, p2pTransportProfile, listener) }
                 }.also { attempt ->
                     attempt.invokeOnCompletion {
+                        onAttemptEnded(transport)
                         if (learning.getValue(transport).isCompleted && transport in connectedTransports) {
                             learningScope.launch { onLearned(transport) }
                         }
@@ -277,7 +288,7 @@ internal class CompositePeerdroidLink(
             attempts.filterKeys { it != transport }.forEach { (loser, attempt) ->
                 when {
                     !attempt.isActive -> Unit
-                    loser.ordinal < transport.ordinal -> {
+                    p2pLinkingLoserAction(loser.toSargon(), transport.toSargon()) == P2pLinkingLoserAction.GO_ON_TO_LEARN_SUPPORT -> {
                         RadixConnectLog.i(
                             "🔗 ${this.connectionId.logId} the ${loser.logName} attempt lost to ${transport.logName} and goes on " +
                                 "after the linking, to find out whether the connector extension supports it",
@@ -299,61 +310,72 @@ internal class CompositePeerdroidLink(
             return connectionListener.completeLinking(connectionId)
         }
 
-        // Decides, once, which transport completes the linking now that [transport] connected.
+        // Which transport completes the linking now that [transport] connected: Sargon decides, once.
         private suspend fun decide(transport: PeerdroidTransport): PeerdroidTransport? {
-            if (!decision.isCompleted) {
-                val preferredAttempts = attempts.filterKeys { it.ordinal < transport.ordinal }
-                val runningPreferredAttempts = preferredAttempts.filterValues { it.isActive }
-                val reason = when {
-                    runningPreferredAttempts.isNotEmpty() -> awaitPreferred(transport, runningPreferredAttempts)
-                    preferredAttempts.isNotEmpty() -> "the ${preferredAttempts.keys.map { it.logName }} attempt had ended"
-                    else -> gracePeriod?.let { (waitingTransport, since) ->
-                        "it connected ${monotonicMillis() - since} ms into the ${preferredTransportGrace.inWholeMilliseconds} ms " +
-                            "grace period given to it by ${waitingTransport.logName}"
-                    } ?: "it connected first"
-                }
-                if (!raceJob.isActive) {
-                    decision.complete(null)
-                } else if (decision.complete(transport)) {
-                    RadixConnectLog.i(
-                        "🔗 ${connectionId.logId} linking won by ${transport.logName} after $elapsedMs ms: $reason",
-                        tag = LINKING_TAG
-                    )
-                }
+            if (!raceJob.isActive) decision.complete(null)
+            if (decision.isCompleted) return decision.await()
+            when (val step = race.connected(transport.toSargon(), monotonicMillis().toULong())) {
+                is P2pLinkingStep.Won -> complete(transport, reason = whyWon(transport))
+
+                is P2pLinkingStep.Lost -> complete(PeerdroidTransport.from(step.winner), reason = "Sargon's race had decided it")
+                is P2pLinkingStep.WaitForPreferred -> awaitPreferred(transport, deadlineMs = step.deadlineMs.toLong())
             }
             return decision.await()
         }
 
-        // Waits up to the grace period for a preferred transport to win. Returns why [transport] wins if none did.
-        private suspend fun awaitPreferred(
-            transport: PeerdroidTransport,
-            preferredAttempts: Map<PeerdroidTransport, Deferred<Result<Unit>>>
-        ): String {
-            val preferred = preferredAttempts.keys.map { it.logName }
+        private fun whyWon(transport: PeerdroidTransport): String {
+            gracePeriod?.let { (waitingTransport, _) ->
+                return "it connected ${graceElapsedMs()} ms into the ${preferredTransportGrace.inWholeMilliseconds} ms " +
+                    "grace period given to it by ${waitingTransport.logName}"
+            }
+            val preferred = transports.takeWhile { it != transport }
+            return if (preferred.isEmpty()) "it connected first" else "the ${preferred.map { it.logName }} attempt had ended"
+        }
+
+        // A transport's attempt ended: Sargon's race may give the linking to the transport waiting for it.
+        private fun onAttemptEnded(transport: PeerdroidTransport) {
+            race.attemptEnded(transport.toSargon())?.let { winner ->
+                complete(
+                    PeerdroidTransport.from(winner),
+                    reason = "the [${transport.logName}] attempt ended ${graceElapsedMs()} ms into the " +
+                        "${preferredTransportGrace.inWholeMilliseconds} ms grace period"
+                )
+            }
+        }
+
+        // Follows a decision of Sargon's race; logs it the first time.
+        private fun complete(transport: PeerdroidTransport, reason: String) {
+            val winningTransport = if (raceJob.isActive) transport else null
+            if (decision.complete(winningTransport) && winningTransport != null) {
+                RadixConnectLog.i(
+                    "🔗 ${connectionId.logId} linking won by ${winningTransport.logName} after $elapsedMs ms: $reason",
+                    tag = LINKING_TAG
+                )
+            }
+        }
+
+        // [transport] connected first while preferred transports are still trying: waits until Sargon decides, which
+        // it does at the latest at [deadlineMs] (the end of the grace period).
+        private suspend fun awaitPreferred(transport: PeerdroidTransport, deadlineMs: Long) {
+            val preferred = transports.takeWhile { it != transport }.map { it.logName }
             val graceMs = preferredTransportGrace.inWholeMilliseconds
             RadixConnectLog.i(
                 "🔗 ${connectionId.logId} ${transport.logName} connected first, waiting up to $graceMs ms for $preferred",
                 tag = LINKING_TAG
             )
-            val waitStartedAt = monotonicMillis()
-            gracePeriod = transport to waitStartedAt
-            val isGraceOver = withTimeoutOrNull(preferredTransportGrace) {
-                coroutineScope {
-                    val preferredEnded = async { preferredAttempts.values.joinAll() }
-                    select {
-                        decision.onAwait {}
-                        preferredEnded.onAwait {}
-                    }
-                    preferredEnded.cancel()
+            gracePeriod = transport to monotonicMillis()
+            while (!decision.isCompleted) {
+                val remainingMs = (deadlineMs - monotonicMillis()).coerceAtLeast(0)
+                withTimeoutOrNull(remainingMs.milliseconds) { decision.await() }
+                if (decision.isCompleted) break
+                race.graceOver(monotonicMillis().toULong())?.let { winner ->
+                    complete(PeerdroidTransport.from(winner), reason = "$preferred did not connect within the $graceMs ms grace period")
                 }
-            } == null
-            val waitedMs = monotonicMillis() - waitStartedAt
-            return when {
-                decision.isCompleted -> "${decision.getCompleted()?.logName} connected $waitedMs ms into the grace period"
-                isGraceOver -> "$preferred did not connect within the $graceMs ms grace period"
-                else -> "the $preferred attempt ended $waitedMs ms into the $graceMs ms grace period"
+                if (!raceJob.isActive) decision.complete(null)
             }
         }
+
+        private fun graceElapsedMs(): Long = gracePeriod?.let { (_, since) -> monotonicMillis() - since } ?: 0
 
         private fun logEveryTransportFailed(results: Map<PeerdroidTransport, Result<Unit>?>) {
             RadixConnectLog.e(
@@ -395,9 +417,9 @@ internal class CompositePeerdroidLink(
         /**
          * How long the linking waits for iroh when WebRTC connected first. iroh is the preferred transport (the link
          * is then remembered as supporting it, and it gets through where WebRTC cannot), and it usually connects
-         * within a couple of seconds of WebRTC. The MCP connector and the SDK apply the same rule and value.
+         * within a couple of seconds of WebRTC. Sargon's value, as the rule itself ([P2pLinkingRace]).
          */
-        val PREFERRED_TRANSPORT_GRACE: Duration = 5.seconds
+        val PREFERRED_TRANSPORT_GRACE: Duration = p2pLinkingPreferredTransportGraceMs().toLong().milliseconds
 
         private const val NANOS_PER_MILLI = 1_000_000L
     }

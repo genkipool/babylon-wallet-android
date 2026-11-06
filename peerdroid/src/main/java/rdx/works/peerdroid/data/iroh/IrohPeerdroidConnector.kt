@@ -210,7 +210,7 @@ internal class IrohPeerdroidConnector(
     )
 
     // A cold start (the app's process just started): the links connected in the last day start first, the others once
-    // those are connected, or after FIRST_LINKS_HEAD_START at most, as when the app comes back to the foreground.
+    // those are connected, or after the library's head start at most, as when the app comes back to the foreground.
     @Volatile
     private var coldStartOver = false
     private val liveAtColdStart: MutableSet<String> = ConcurrentHashMap.newKeySet()
@@ -429,23 +429,21 @@ internal class IrohPeerdroidConnector(
         updateWatching()
     }
 
-    // During a cold start, whether the link [connectionId] waits for the live ones: its connector was not connected in
-    // the last day (or never). Starting every session at once makes each of them slower: a radio just woken up carries
-    // all their relay connections, address lookups and handshakes together (live links took 5-8 s instead of under
-    // one, measured with 7 such links out of 10). A link without a memory starts at once.
+    // During a cold start, whether the link [connectionId] waits for the live ones: the library's rule
+    // (IrohSessionFactory.startsAtOnce), which also says why.
     private suspend fun startsAfterLiveLinks(connectionId: ConnectionIdHolder): Boolean {
         if (coldStartOver) return false
         val memory = runCatchingCancellable { settings.irohLinkMemory(connectionId) }.getOrNull()
-        val waits = memory != null && !runCatching { sessionFactory.connectedLately(memory) }.getOrDefault(true)
+        val waits = !runCatching { sessionFactory.startsAtOnce(memory) }.getOrDefault(true)
         if (!waits) liveAtColdStart += connectionId.id
         return waits
     }
 
-    // Starts the links a cold start held back once the live ones are connected, or after FIRST_LINKS_HEAD_START.
+    // Starts the links a cold start held back once the live ones are connected, or after the library's head start.
     private fun startDormantLinksLater() {
         if (!dormantLinksScheduled.compareAndSet(false, true)) return
         applicationScope.launch(ioDispatcher) {
-            withTimeoutOrNull(FIRST_LINKS_HEAD_START) {
+            withTimeoutOrNull(sessionFactory.laterLinksHeadStart) {
                 status.first { statuses ->
                     liveAtColdStart.isNotEmpty() && liveAtColdStart.all { id -> statuses[id] == PeerConnectionStatus.OPEN }
                 }
@@ -482,7 +480,7 @@ internal class IrohPeerdroidConnector(
     }
 
     // The links that connected before (the connectors that are up) start first; the others once those are connected
-    // again, or after FIRST_LINKS_HEAD_START at most. Starting every session at once makes each of them slower: a radio
+    // again, or after the library's head start at most. Starting every session at once makes each of them slower: a radio
     // just woken up carries all their relay connections, address lookups and handshakes together, most of them for
     // connectors that are not there.
     private suspend fun restartAfterBackground() {
@@ -490,7 +488,7 @@ internal class IrohPeerdroidConnector(
         restartLinks(first)
         if (first.isNotEmpty() && then.isNotEmpty()) {
             val firstIds = first.map { (connectionId, _) -> connectionId.id }
-            withTimeoutOrNull(FIRST_LINKS_HEAD_START) {
+            withTimeoutOrNull(sessionFactory.laterLinksHeadStart) {
                 status.first { statuses -> firstIds.all { id -> statuses[id] == PeerConnectionStatus.OPEN } }
             }
         }
@@ -908,7 +906,6 @@ internal class IrohPeerdroidConnector(
         private val STATUS_POLL_INTERVAL = 1.seconds
 
         // How long the links that connected before have to connect again, alone, after the app came back.
-        private val FIRST_LINKS_HEAD_START = 3.seconds
         private const val SOURCE = "iroh"
         private const val NETWORK_LOG_KEY_SUFFIX = "/network"
         private const val REASON_NETWORK_CHANGE = "network change"
