@@ -114,7 +114,11 @@ interface PeerdroidConnector {
 internal class PeerdroidConnectorImpl(
     @ApplicationContext private val applicationContext: Context,
     @ApplicationScope private val applicationScope: CoroutineScope,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    // Whether the connector extension of a link (by [ConnectionIdHolder.id]) understands the messages without an
+    // interaction id (`walletRequests`, `walletPresence`). The official extension queues any other wallet message
+    // under its interaction id, and one without it stalls that queue: no later answer would reach the dApp.
+    private val understandsWalletNotices: suspend (connectionId: String) -> Boolean
 ) : PeerdroidConnector {
 
     // one per connection id (= link connection). One CE can host multiple remote clients (dApps)
@@ -328,9 +332,8 @@ internal class PeerdroidConnectorImpl(
         }
     }
 
-    // Whether the app is in the background, as the connectors are told over each data channel (a `walletPresence`
-    // message): the extension's pending request cards say so. A connector that does not know it ignores it, as it
-    // carries no interaction id.
+    // Whether the app is in the background, as the connectors that understand it are told over their data channel (a
+    // `walletPresence` message): the extension's pending request cards say so.
     @Volatile
     private var appInBackground = false
 
@@ -382,7 +385,9 @@ internal class PeerdroidConnectorImpl(
         if (mapOfDataChannels.isEmpty()) return
         applicationScope.launch(ioDispatcher) {
             val message = walletPresenceMessage(inBackground)
-            mapOfDataChannels.values.forEach { channel -> channel.dataChannel.sendMessage(message) }
+            mapOfDataChannels.forEach { (connectionId, channel) ->
+                if (understandsWalletNotices(connectionId.id)) channel.dataChannel.sendMessage(message)
+            }
         }
     }
 
@@ -529,6 +534,7 @@ internal class PeerdroidConnectorImpl(
                         // sends again one the app lost with its process), and whether it is in the background.
                         applicationScope.launch(ioDispatcher) {
                             delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
+                            if (!understandsWalletNotices(connectionId.id)) return@launch
                             dataChannel.sendMessage(held.inventoryMessage(connectionId.id))
                             if (appInBackground) dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
                         }
