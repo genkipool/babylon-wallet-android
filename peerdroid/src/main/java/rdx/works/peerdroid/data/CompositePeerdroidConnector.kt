@@ -38,9 +38,10 @@ import java.util.concurrent.ConcurrentHashMap
  * (from [RadixConnectTransportSettings.transport] and the links known to support iroh), and follows the policy when
  * it changes at runtime.
  *
- * - Incoming messages of all transports are merged. A message that arrives again (the connector extension sends it
- *   again when its confirmation got lost, possibly over the other transport) is dropped: see Sargon's
- *   [RadixConnectMessageDeduplicator].
+ * - Incoming messages of all transports are merged. On a link that uses more than one transport, a message that
+ *   arrives again (the connector extension sends it again when its confirmation got lost, possibly over the other
+ *   transport) is dropped: see Sargon's [RadixConnectMessageDeduplicator]. A link over one transport gets every
+ *   message, as before.
  * - The status of a connector merges the statuses of its transports: [PeerConnectionStatus.OPEN] if any is open,
  *   else [PeerConnectionStatus.CONNECTING] if any is connecting, else [PeerConnectionStatus.CLOSED].
  * - A message is sent once per connector: over its connected transports first, in [PeerdroidTransport] order (iroh
@@ -190,7 +191,7 @@ internal class CompositePeerdroidConnector(
         }
         return results.firstOrNull { it.isSuccess } ?: run {
             RadixConnectLog.e("🔀 could not send ${describeMessage(message)} to any of the ${connectedConnectorIds.size} connected links")
-            // A failure that may have delivered the message wins over "not sent", so nobody sends it again.
+            // A failure that may have delivered the message wins over "not sent", so no transport sends it again.
             results.firstOrNull { it.exceptionOrNull() !is MessageNotSentException } ?: results.first()
         }
     }
@@ -302,14 +303,19 @@ internal class CompositePeerdroidConnector(
         val connectionId = event.connectionIdHolder
         val message = event.messageInJsonString
         val messageDescription = describeMessage(message)
-        // Only an interaction can be told apart from another one that happens to have the same contents.
-        // Only an interaction can be told apart from another one that happens to have the same contents (Sargon's rule).
-        val previous = deduplicator.previousSighting(
-            linkId = connectionId.id,
-            message = message,
-            transport = transport.toSargon(),
-            nowMs = monotonicMillis().toULong()
-        )
+        // Only an interaction can be told apart from another one that happens to have the same contents (Sargon's
+        // rule), and only a link over several transports drops repeats.
+        val usesSeveralTransports = (activePolicy.value?.transportsFor(connectionId)?.size ?: 1) > 1
+        val previous = if (usesSeveralTransports) {
+            deduplicator.previousSighting(
+                linkId = connectionId.id,
+                message = message,
+                transport = transport.toSargon(),
+                nowMs = monotonicMillis().toULong()
+            )
+        } else {
+            null
+        }
         if (previous == null) {
             RadixConnectLog.i("🔀 ${connectionId.logId} received $messageDescription over ${transport.logName}")
             return true

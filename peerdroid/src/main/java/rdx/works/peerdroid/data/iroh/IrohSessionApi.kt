@@ -82,7 +82,7 @@ internal interface IrohSessionHandle {
      * @throws MessageNotSentException when nothing was sent (not connected, or shut down) and the message may be
      * sent over another transport.
      * @throws MessageNotConfirmedException when the peer did not confirm it in time. This and any other exception
-     * mean the message may have been delivered, or must not be sent again for another reason.
+     * mean the message may have been delivered: it is not sent over another transport.
      */
     suspend fun send(message: String)
 

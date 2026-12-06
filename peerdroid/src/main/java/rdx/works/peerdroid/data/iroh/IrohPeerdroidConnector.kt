@@ -96,6 +96,7 @@ internal interface IrohConnector : PeerdroidConnector {
  *   taken while somebody collects [dataChannelMessagesFromRemoteClients]; meanwhile messages stay unconfirmed (the
  *   extension retries them) and the connection status is polled instead.
  */
+@Suppress("LargeClass") // One class per transport, like PeerdroidConnectorImpl: the rules above share its state.
 internal class IrohPeerdroidConnector(
     private val sessionFactory: IrohSessionFactory,
     private val settings: RadixConnectTransportSettings,

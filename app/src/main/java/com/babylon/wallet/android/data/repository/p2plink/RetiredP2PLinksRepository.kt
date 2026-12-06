@@ -39,9 +39,15 @@ data class RetiredP2PLink(
 
     fun isExpired(nowMillis: Long): Boolean = nowMillis - retiredAtMillis >= NOTICE_LIFETIME.inWholeMilliseconds
 
+    fun millisUntilExpiry(nowMillis: Long): Long = (retiredAtMillis + NOTICE_LIFETIME.inWholeMilliseconds - nowMillis).coerceAtLeast(0)
+
     companion object {
-        /** How long the extension may stay offline and still be told: as long as it keeps its own notices. */
-        val NOTICE_LIFETIME: Duration = 30.days
+        /**
+         * How long a link removed here keeps its password and its connection to tell its extension: a week covers a
+         * browser left closed over a weekend or a short trip, and bounds how long a password the user removed is kept.
+         * An extension offline for longer is not told: its user removes the wallet there.
+         */
+        val NOTICE_LIFETIME: Duration = 7.days
     }
 }
 
@@ -66,6 +72,12 @@ class RetiredP2PLinksRepositoryImpl @Inject constructor(
     // Every change reads, then writes the whole list: one at a time.
     private val mutex = Mutex()
 
+    // The ids of the retired links, kept once read (under the mutex, so never older than a change made meanwhile):
+    // isRetired is asked for every incoming message. Only this class writes the list, and it updates the cache when it
+    // does. A list that cannot be read is not kept: the next message reads it again.
+    @Volatile
+    private var retiredIds: Set<String>? = null
+
     override fun observeRetiredP2PLinks(): Flow<List<RetiredP2PLink>> {
         return encryptedPreferencesManager.getRetiredP2PLinksJson()
             .map { serialized -> decode(serialized?.getOrNull()) }
@@ -74,7 +86,17 @@ class RetiredP2PLinksRepositoryImpl @Inject constructor(
     }
 
     override suspend fun isRetired(connectorId: String): Boolean {
-        return read().any { it.connectorId == connectorId }
+        retiredIds?.let { ids -> return connectorId in ids }
+        return mutex.withLock {
+            val ids = retiredIds ?: readIds()?.also { retiredIds = it }
+            ids.orEmpty().contains(connectorId)
+        }
+    }
+
+    // Null when the stored list cannot be read (e.g. it cannot be decrypted).
+    private suspend fun readIds(): Set<String>? = withContext(ioDispatcher) {
+        val stored = encryptedPreferencesManager.getRetiredP2PLinksJson().first()
+        if (stored?.isFailure == true) null else decode(stored?.getOrNull()).map { it.connectorId }.toSet()
     }
 
     override suspend fun retire(connectionPassword: RadixConnectPassword, nowMillis: Long) {
@@ -96,6 +118,7 @@ class RetiredP2PLinksRepositoryImpl @Inject constructor(
             encryptedPreferencesManager.saveRetiredP2PLinksJson(
                 json.encodeToString(serializer, links.map { RetiredP2PLinkDto(it.connectionPassword.value.bytes.hex, it.retiredAtMillis) })
             )
+            retiredIds = links.map { it.connectorId }.toSet()
         }
     }
 

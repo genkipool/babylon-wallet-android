@@ -120,7 +120,7 @@ internal class WebSocketClient(applicationContext: Context) {
                 }
                 ?: flowOf(SignalingServerMessage.Error.Unknown)
         } catch (exception: Exception) {
-            // The type only: the error may quote the signaling message (session descriptions, candidates).
+            // The error type only, to keep log lines short.
             Timber.e("🛰 incoming message exception: ${exception.javaClass.simpleName}❗")
             flowOf(SignalingServerMessage.Error.Unknown)
         }

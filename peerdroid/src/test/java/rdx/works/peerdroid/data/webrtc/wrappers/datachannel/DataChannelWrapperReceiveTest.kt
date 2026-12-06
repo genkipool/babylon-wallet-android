@@ -8,6 +8,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -45,7 +46,7 @@ class DataChannelWrapperReceiveTest {
             if (packageType == "metaData" || packageType == "chunk") {
                 // The wallet's own message: a slow channel, held until the test lets it go.
                 sendStarted.countDown()
-                releaseSend.await(10, TimeUnit.SECONDS)
+                releaseSend.await(WAIT_LIMIT_S, TimeUnit.SECONDS)
             }
             true
         }
@@ -67,14 +68,14 @@ class DataChannelWrapperReceiveTest {
                 if (event is DataChannelWrapperEvent.MessageFromRemoteConnectionId) received.add(event.messageInJsonString)
             }
         }
-        while (!observer.isCaptured) delay(10)
-        // Loads Sargon's native library (it hashes the messages) before anything is timed: a cold load of a
-        // debug build of it can take longer than the waits below.
+        withTimeout(WAIT_LIMIT_S * 1_000) { while (!observer.isCaptured) delay(10) }
+        // The first message split in a test JVM loads the native library of its hash function, which took up to 20 s:
+        // done here, before the scenario and its waits.
         splitMessage("warm-up".toByteArray())
 
         // The wallet starts sending a message and the channel is slow.
         val outgoing = async(Dispatchers.Default) { wrapper.sendMessage("""{"answer":"${"w".repeat(50_000)}"}""") }
-        assertTrue(sendStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(sendStarted.await(WAIT_LIMIT_S, TimeUnit.SECONDS))
 
         // Meanwhile the dApp sends a first message: its confirmation waits for the wallet's send.
         receiveMessage("""{"request":"first"}""")
@@ -86,7 +87,7 @@ class DataChannelWrapperReceiveTest {
 
         releaseSend.countDown()
         assertTrue(outgoing.await().isSuccess)
-        withTimeoutOrNull(5_000) { while (received.size < 2) delay(20) }
+        withTimeoutOrNull(WAIT_LIMIT_S * 1_000) { while (received.size < 2) delay(20) }
         collector.cancel()
         received.toList()
     }
@@ -108,5 +109,10 @@ class DataChannelWrapperReceiveTest {
 
         assertEquals(2, received.size, "messages received: ${received.map { it.take(30) }}")
         assertEquals(second, received[1])
+    }
+
+    private companion object {
+        // Only a bound for a broken run, never reached otherwise: the waits end as soon as their event happens.
+        const val WAIT_LIMIT_S = 30L
     }
 }
