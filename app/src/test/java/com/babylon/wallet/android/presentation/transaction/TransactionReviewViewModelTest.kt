@@ -30,16 +30,14 @@ import com.babylon.wallet.android.domain.usecases.signing.SignSubintentUseCase
 import com.babylon.wallet.android.domain.utils.AccessControllerStateDetailsObserver
 import com.babylon.wallet.android.presentation.StateViewModelTest
 import com.babylon.wallet.android.presentation.transaction.analysis.TransactionAnalysisDelegate
-import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.InitiateAccessControllerRecoveryProcessor
+import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.AccessControllerOperationProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.AccountDeletionProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.AccountDepositSettingsProcessor
-import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.ConfirmAccessControllerRecoveryProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.ExecutionSummaryToPreviewTypeAnalyser
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.GeneralTransferProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.PoolContributionProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.PoolRedemptionProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.SecurifyEntityProcessor
-import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.StopAccessControllerRecoveryProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.TransferProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.ValidatorClaimProcessor
 import com.babylon.wallet.android.presentation.transaction.analysis.summary.execution.ValidatorStakeProcessor
@@ -68,7 +66,8 @@ import com.radixdlt.sargon.TransactionIntentHash
 import com.radixdlt.sargon.TransactionManifest
 import com.radixdlt.sargon.TransactionToReview
 import com.radixdlt.sargon.extensions.Curve25519SecretKey
-import com.radixdlt.sargon.extensions.forNetwork
+import com.radixdlt.sargon.extensions.mainnet
+import com.radixdlt.sargon.extensions.stokenet
 import com.radixdlt.sargon.extensions.rounded
 import com.radixdlt.sargon.extensions.string
 import com.radixdlt.sargon.extensions.toDecimal192
@@ -189,14 +188,14 @@ internal class TransactionReviewViewModelTest : StateViewModelTest<TransactionRe
             getProfileUseCase = getProfileUseCase,
             sargonOsManager = sargonOsManager
         ),
-        initiateAccessControllerRecoveryProcessor = InitiateAccessControllerRecoveryProcessor(
-            sargonOsManager = sargonOsManager
-        ),
-        confirmAccessControllerRecoveryProcessor = ConfirmAccessControllerRecoveryProcessor(
-            sargonOsManager = sargonOsManager
-        ),
-        stopAccessControllerRecoveryProcessor = StopAccessControllerRecoveryProcessor(
-            sargonOsManager = sargonOsManager
+        accessControllerOperationProcessor = AccessControllerOperationProcessor(
+            sargonOsManager = sargonOsManager,
+            generalTransferProcessor = GeneralTransferProcessor(
+                resolveAssetsFromAddressUseCase = resolveAssetsFromAddressUseCase,
+                getProfileUseCase = getProfileUseCase,
+                resolveComponentAddressesUseCase = resolveComponentAddressesUseCase
+            ),
+            getProfileUseCase = getProfileUseCase
         )
     )
     private val coroutineDispatcher = UnconfinedTestDispatcher()
@@ -254,7 +253,7 @@ internal class TransactionReviewViewModelTest : StateViewModelTest<TransactionRe
     )
 
     private val profile = Profile.sample()
-        .changeGateway(Gateway.forNetwork(NetworkId.MAINNET)).unHideAllEntities()
+        .changeGateway(Gateway.mainnet).unHideAllEntities()
         .changeDefaultDepositGuarantee(defaultDepositGuarantee = 0.99.toDecimal192())
 
     @Before
@@ -269,7 +268,7 @@ internal class TransactionReviewViewModelTest : StateViewModelTest<TransactionRe
         mockkStatic("rdx.works.core.CrashlyticsExtensionsKt")
         every { logNonFatalException(any()) } just Runs
         every { savedStateHandle.get<String>(ARG_TRANSACTION_REQUEST_ID) } returns sampleRequestId
-        coEvery { getCurrentGatewayUseCase() } returns Gateway.forNetwork(NetworkId.MAINNET)
+        coEvery { getCurrentGatewayUseCase() } returns Gateway.mainnet
         coEvery { signAndNotariseTransactionUseCase(any(), any()) } returns Result.success(notarizationResult)
         coEvery { searchFeePayersUseCase(any(), any(), any(), any()) } returns Result.success(
             TransactionFeePayers(
@@ -366,7 +365,7 @@ internal class TransactionReviewViewModelTest : StateViewModelTest<TransactionRe
 
     @Test
     fun `transaction approval wrong network`() = runTest {
-        coEvery { getCurrentGatewayUseCase() } returns Gateway.forNetwork(NetworkId.STOKENET)
+        coEvery { getCurrentGatewayUseCase() } returns Gateway.stokenet
         val vm = vm.value
         advanceUntilIdle()
         vm.onSignAndSubmitTransaction()
