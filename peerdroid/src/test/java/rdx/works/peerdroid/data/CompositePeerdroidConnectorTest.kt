@@ -651,6 +651,20 @@ class CompositePeerdroidConnectorTest {
     }
 
     @Test
+    fun `on a link over WebRTC only, the same interaction arriving again is handed over again`() = runTest {
+        val sut = composite(RadixConnectTransport.WEBRTC)
+        val received = receiving(sut)
+        val message = DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(idA), interaction(id = "abc"))
+
+        webRtc.messages.emit(message)
+        advanceTimeBy(1_500.milliseconds)
+        webRtc.messages.emit(message)
+        runCurrent()
+
+        assertEquals(listOf(message, message), received)
+    }
+
+    @Test
     fun `different interactions and messages without an interaction id are never dropped`() = runTest {
         val sut = composite(RadixConnectTransport.AUTOMATIC, irohCapable = setOf(idA))
         val received = receiving(sut)

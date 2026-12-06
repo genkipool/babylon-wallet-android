@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.plus
 import kotlinx.coroutines.sync.Mutex
@@ -57,7 +58,6 @@ import rdx.works.peerdroid.domain.WebSocketHolder
 import timber.log.Timber
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.time.Duration.Companion.seconds
 
 interface PeerdroidConnector {
 
@@ -111,10 +111,20 @@ interface PeerdroidConnector {
     fun onAppInFront(inFront: Boolean) = Unit
 }
 
+@Suppress("LongParameterList")
 internal class PeerdroidConnectorImpl(
     @ApplicationContext private val applicationContext: Context,
     @ApplicationScope private val applicationScope: CoroutineScope,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
+    // Whether the connector extension of a link (by [ConnectionIdHolder.id]) understands the messages without an
+    // interaction id (`walletRequests`, `walletPresence`): the released connector extension expects an interaction id
+    // on every wallet message.
+    private val understandsWalletNotices: suspend (connectionId: String) -> Boolean,
+    // The clients of the signaling server and of WebRTC, and a monotonic clock in ms that counts deep sleep too (a
+    // negotiation frozen in the background has lasted that long): replaced in tests.
+    private val webSocketClientFactory: () -> WebSocketClient = { WebSocketClient(applicationContext) },
+    private val webRtcManagerFactory: (P2pTransportProfile) -> WebRtcManager = { WebRtcManager(applicationContext, it) },
+    private val monotonicMillis: () -> Long = { SystemClock.elapsedRealtime() }
 ) : PeerdroidConnector {
 
     // one per connection id (= link connection). One CE can host multiple remote clients (dApps)
@@ -152,6 +162,16 @@ internal class PeerdroidConnectorImpl(
 
     // Bumped by terminateConnectionToConnectorExtension: a restart begun before it must not bring a link back.
     private val generation = AtomicLong(0)
+
+    // The links whose signaling session could not be opened when they were asked for (e.g. no network when the app
+    // started): opened again in the foreground, as the links whose session died are.
+    private val failedStarts = ConcurrentHashMap<ConnectionIdHolder, FailedStart>()
+
+    // Not a data class: it holds the password, which must never end up in a log through toString().
+    private class FailedStart(val p2pTransportProfile: P2pTransportProfile, val password: RadixConnectPassword)
+
+    // Since when (monotonic ms) each link negotiating its peer connection has been doing so.
+    private val connectingSinceMs = ConcurrentHashMap<ConnectionIdHolder, Long>()
 
     init {
         Timber.d("⚙️ init PeerdroidConnector")
@@ -204,12 +224,13 @@ internal class PeerdroidConnectorImpl(
     ): Result<Unit> {
         val startedAt = System.currentTimeMillis()
         RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc starting: signaling server ${p2pTransportProfile.signalingServer}")
-        val webSocketClient = WebSocketClient(applicationContext)
+        val webSocketClient = webSocketClientFactory()
         return webSocketClient.initSession(
             connectionId = connectionId,
             encryptionKey = password,
             signalingServerUrl = p2pTransportProfile.signalingServer
         ).onSuccess {
+            failedStarts.remove(connectionId)
             if (generation.get() != atGeneration) {
                 webSocketClient.closeSession()
                 RadixConnectLog.d("⚙️ ${connectionId.logId} webrtc not started: every connection was terminated meanwhile")
@@ -226,6 +247,9 @@ internal class PeerdroidConnectorImpl(
             RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc $reason: signaling server connected in $elapsedMs ms")
             events.record(connectionId, SOURCE, "$reason: signaling server connected")
         }.onFailure { error ->
+            if (generation.get() == atGeneration) {
+                failedStarts[connectionId] = FailedStart(p2pTransportProfile = p2pTransportProfile, password = password)
+            }
             recordFailure(connectionId, "could not connect to the signaling server: ${error.describe()}")
         }
     }
@@ -244,6 +268,7 @@ internal class PeerdroidConnectorImpl(
 
     // Requires the link's lock.
     private suspend fun deleteLocked(connectionId: ConnectionIdHolder) {
+        failedStarts.remove(connectionId)
         mapOfWebSockets[connectionId]?.let { holder -> stopSignaling(connectionId, holder) }
         // close and remove data channels for this connection id
         val dataChannelsForTermination = mapOfDataChannels.values.filter { dataChannelHolder ->
@@ -269,6 +294,8 @@ internal class PeerdroidConnectorImpl(
 
     override fun terminateConnectionToConnectorExtension() {
         generation.incrementAndGet()
+        failedStarts.clear()
+        connectingSinceMs.clear()
         applicationScope.launch(ioDispatcher) {
             RadixConnectLog.i("⚙️ webrtc terminating every connection (${mapOfWebSockets.size} links)")
             mapOfWebSockets.keys.forEach { connectionId -> events.record(connectionId, SOURCE, "stopped: all connections terminated") }
@@ -316,7 +343,8 @@ internal class PeerdroidConnectorImpl(
                     ?.dataChannel
                     ?.sendMessage(message)
                     ?: Result.failure(MessageNotSentException("failed to send message to CE because data channel doesn't exist"))
-                result.onSuccess { held.sent(connectionIdHolder.id, message) }
+                // Only the links that are told which requests the app holds keep track of them.
+                if (result.isSuccess && understandsWalletNotices(connectionIdHolder.id)) held.sent(connectionIdHolder.id, message)
                 result.onFailure { error ->
                     // The size only: never the contents.
                     recordFailure(connectionIdHolder, "failed to send a message (${message.length} chars): ${error.describe()}")
@@ -328,52 +356,83 @@ internal class PeerdroidConnectorImpl(
         }
     }
 
-    // Whether the app is in the background, as the connectors are told over each data channel (a `walletPresence`
-    // message): the extension's pending request cards say so. A connector that does not know it ignores it, as it
-    // carries no interaction id.
+    // Whether the app is in the background, as the connectors that understand it are told over their data channel (a
+    // `walletPresence` message): the extension's pending request cards say so.
     @Volatile
     private var appInBackground = false
 
-    // When the app went to the background (monotonic ms), or null while it is in the foreground.
+    // Whether the app went to the background since it was last in the foreground.
     @Volatile
-    private var backgroundSinceMs: Long? = null
+    private var wentToBackground = false
 
     override fun onAppBackground() {
-        backgroundSinceMs = monotonicMillis()
+        wentToBackground = true
         tellPresence(inBackground = true)
     }
 
     override fun onAppInFront(inFront: Boolean) = tellPresence(inBackground = !inFront)
 
     // The signaling session of a link may have died while the app was in the background (nothing notices: the socket has
-    // no keep-alive), and then the connector extension cannot reach the wallet again. After a background of at least
-    // SIGNALING_STALE_AFTER, every link without an open data channel opens a new one; the links connected are left
-    // alone, and a quick switch to another app reopens nothing. This is what made the app terminate and reconnect every
-    // transport on the foreground before; doing it here, link by link, leaves iroh's sessions running.
+    // no keep-alive), and then the connector extension cannot reach the wallet again. So back from the background, every
+    // link that is neither open nor negotiating opens a new signaling session, link by link and all at once; the links
+    // connected are left alone. A link whose session could not be opened at all (e.g. no network when the app started)
+    // is opened then too, and so is a link whose negotiation has not ended after NEGOTIATION_LIMIT_MS (e.g. frozen in
+    // the background). This is what made the app terminate and reconnect every transport in the foreground before;
+    // doing it here, link by link, leaves iroh's sessions running.
     override fun onAppForeground() {
-        val backgroundForMs = backgroundSinceMs?.let { since -> monotonicMillis() - since }
-        backgroundSinceMs = null
-        if (backgroundForMs == null || backgroundForMs < SIGNALING_STALE_AFTER.inWholeMilliseconds) return
+        val wasInBackground = wentToBackground
+        wentToBackground = false
+        if (!wasInBackground) return
         val atGeneration = generation.get()
         applicationScope.launch(ioDispatcher) {
-            mapOfWebSockets.keys.toList().forEach { connectionId -> restartSignalingIfClosed(connectionId, atGeneration) }
+            (mapOfWebSockets.keys + failedStarts.keys).toSet().forEach { connectionId ->
+                launch { restartSignalingIfClosed(connectionId, atGeneration) }
+            }
         }
     }
 
     private suspend fun restartSignalingIfClosed(connectionId: ConnectionIdHolder, atGeneration: Long) {
         lockOf(connectionId).withLock {
-            val holder = mapOfWebSockets[connectionId] ?: return@withLock
-            val isOpen = _peerConnectionStatus.value[connectionId.id] == PeerConnectionStatus.OPEN
-            if (isOpen || generation.get() != atGeneration) return@withLock
+            if (generation.get() != atGeneration) return@withLock
+            val holder = mapOfWebSockets[connectionId]
+            if (holder == null) {
+                val failedStart = failedStarts[connectionId] ?: return@withLock
+                startSignaling(
+                    connectionId = connectionId,
+                    p2pTransportProfile = failedStart.p2pTransportProfile,
+                    password = failedStart.password,
+                    reason = "started (app foreground, after a failed start)",
+                    atGeneration = atGeneration
+                )
+                return@withLock
+            }
+            when (_peerConnectionStatus.value[connectionId.id]) {
+                PeerConnectionStatus.OPEN -> return@withLock
+                PeerConnectionStatus.CONNECTING -> {
+                    val since = connectingSinceMs[connectionId]
+                    if (since != null && monotonicMillis() - since < NEGOTIATION_LIMIT_MS) return@withLock
+                    // A negotiation that has not ended by now never will: its peer connection goes with the session.
+                    closePeerConnections(connectionId)
+                }
+                else -> Unit
+            }
             stopSignaling(connectionId, holder)
             startSignaling(
                 connectionId = connectionId,
                 p2pTransportProfile = holder.p2pTransportProfile,
                 password = holder.password,
-                reason = "restarted (app foreground, no open channel)",
+                reason = "restarted (app foreground, no live channel)",
                 atGeneration = atGeneration
             )
         }
+    }
+
+    // Requires the link's lock.
+    private fun closePeerConnections(connectionId: ConnectionIdHolder) {
+        mapOfPeerConnections.filterValues { it.connectionIdHolder == connectionId }.keys
+            .forEach { remoteClientHolder -> terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId) }
+        isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
+        updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = false)
     }
 
     private fun tellPresence(inBackground: Boolean) {
@@ -382,7 +441,9 @@ internal class PeerdroidConnectorImpl(
         if (mapOfDataChannels.isEmpty()) return
         applicationScope.launch(ioDispatcher) {
             val message = walletPresenceMessage(inBackground)
-            mapOfDataChannels.values.forEach { channel -> channel.dataChannel.sendMessage(message) }
+            mapOfDataChannels.forEach { (connectionId, channel) ->
+                if (understandsWalletNotices(connectionId.id)) channel.dataChannel.sendMessage(message)
+            }
         }
     }
 
@@ -471,7 +532,7 @@ internal class PeerdroidConnectorImpl(
         connectionId: ConnectionIdHolder,
         renegotiationDeferred: CompletableDeferred<Unit>
     ): PeerConnectionHolder {
-        val webRtcManager = WebRtcManager(applicationContext, p2pTransportProfile)
+        val webRtcManager = webRtcManagerFactory(p2pTransportProfile)
         val job = webRtcManager.createPeerConnection(remoteClientId = remoteClientHolder.id)
             .onStart { // for debugging
                 Timber.d("⚙️ ⚡ start observing webrtc events for remote client: $remoteClientHolder")
@@ -512,7 +573,9 @@ internal class PeerdroidConnectorImpl(
                                 if (dataChannelEvent is DataChannelWrapperEvent.Error) {
                                     recordFailure(connectionId, "data channel error (invalid or unverified message)")
                                 }
-                                if (dataChannelEvent is DataChannelWrapperEvent.MessageFromRemoteConnectionId) {
+                                if (dataChannelEvent is DataChannelWrapperEvent.MessageFromRemoteConnectionId &&
+                                    understandsWalletNotices(connectionId.id)
+                                ) {
                                     held.took(connectionId.id, dataChannelEvent.messageInJsonString)
                                 }
                             }
@@ -529,6 +592,7 @@ internal class PeerdroidConnectorImpl(
                         // sends again one the app lost with its process), and whether it is in the background.
                         applicationScope.launch(ioDispatcher) {
                             delay(PRESENCE_ON_NEW_CHANNEL_DELAY_MS)
+                            if (!understandsWalletNotices(connectionId.id)) return@launch
                             dataChannel.sendMessage(held.inventoryMessage(connectionId.id))
                             if (appInBackground) dataChannel.sendMessage(walletPresenceMessage(inBackground = true))
                         }
@@ -544,12 +608,16 @@ internal class PeerdroidConnectorImpl(
                     is PeerConnectionEvent.Failed -> {
                         recordFailure(connectionId, "peer connection failed")
                         terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
+                        isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
+                        updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = false)
                     }
                 }
             }
             .catch { exception ->
                 recordFailure(connectionId, "peer connection error: ${exception.describe()}")
                 terminatePeerConnectionAndDataChannel(remoteClientHolder, connectionId)
+                isAnyChannelConnected.tryEmit(mapOfDataChannels.values.isNotEmpty())
+                updatePeerConnectionStatus(connectionId = connectionId, isConnecting = false, isOpen = false)
             }
             .cancellable()
             .flowOn(ioDispatcher)
@@ -695,22 +763,22 @@ internal class PeerdroidConnectorImpl(
         isOpen: Boolean = false,
         isDeleted: Boolean = false
     ) {
-        val previousStatus = _peerConnectionStatus.value[connectionId.id]
-        val mapOfPeerConnectionStatus = _peerConnectionStatus.value.toMutableMap()
-        mapOfPeerConnectionStatus[connectionId.id] = if (isConnecting) {
-            PeerConnectionStatus.CONNECTING
-        } else {
-            if (isOpen) {
-                PeerConnectionStatus.OPEN
-            } else {
-                PeerConnectionStatus.CLOSED
-            }
+        val status = when {
+            isDeleted -> null
+            isConnecting -> PeerConnectionStatus.CONNECTING
+            isOpen -> PeerConnectionStatus.OPEN
+            else -> PeerConnectionStatus.CLOSED
         }
-        if (isDeleted) {
-            mapOfPeerConnectionStatus.remove(connectionId.id)
+        // Atomically: links change at the same time (e.g. restarted all at once), and none may undo another's change.
+        var previousStatus: PeerConnectionStatus? = null
+        _peerConnectionStatus.update { statuses ->
+            previousStatus = statuses[connectionId.id]
+            if (status == null) statuses - connectionId.id else statuses + (connectionId.id to status)
         }
-        _peerConnectionStatus.tryEmit(mapOfPeerConnectionStatus)
-        val status = mapOfPeerConnectionStatus[connectionId.id]
+        when {
+            status != PeerConnectionStatus.CONNECTING -> connectingSinceMs.remove(connectionId)
+            previousStatus != PeerConnectionStatus.CONNECTING -> connectingSinceMs[connectionId] = monotonicMillis()
+        }
         if (status != previousStatus) {
             val change = "${previousStatus.describe()} → ${status.describe()}"
             RadixConnectLog.i("⚙️ ${connectionId.logId} webrtc status: $change (data channels: ${mapOfDataChannels.size})")
@@ -720,14 +788,8 @@ internal class PeerdroidConnectorImpl(
 
     private fun PeerConnectionStatus?.describe(): String = this?.name?.lowercase() ?: "not running"
 
-    // Counts the time the device sleeps too: a background spent asleep is a background all the same.
-    private fun monotonicMillis(): Long = SystemClock.elapsedRealtime()
-
     companion object {
         private const val SOURCE = "webrtc"
-
-        // A background at least this long may have left a signaling session dead (as iroh's sessions stop after it).
-        private val SIGNALING_STALE_AFTER = 30.seconds
     }
 }
 
@@ -737,3 +799,6 @@ private const val PRESENCE_ON_NEW_CHANNEL_DELAY_MS = 500L
 /** The message telling a connector whether the wallet's app is in the background. */
 internal fun walletPresenceMessage(inBackground: Boolean): String =
     """{"discriminator":"walletPresence","inBackground":$inBackground}"""
+
+/** How long a peer connection may negotiate before the foreground takes it for stuck and opens the link again. */
+private const val NEGOTIATION_LIMIT_MS = 30_000L

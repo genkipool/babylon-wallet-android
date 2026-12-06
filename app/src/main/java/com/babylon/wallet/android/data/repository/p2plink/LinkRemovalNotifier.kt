@@ -6,7 +6,9 @@ import com.radixdlt.sargon.P2pLink
 import com.radixdlt.sargon.P2pTransportProfile
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.peerdroid.domain.shortId
 import timber.log.Timber
@@ -19,15 +21,20 @@ import kotlin.time.Duration.Companion.seconds
  * Removals of links, told to the other side so that both forget the link, even when that side is offline.
  *
  * A link removed here is kept as a [RetiredP2PLink] until its connector extension got `linkRemoved` (it may be
- * offline for days, so the notice survives restarts), or for [RetiredP2PLink.NOTICE_LIFETIME] at most; only then is
- * its connector deleted. The connector extension does the same when its user forgets the wallet: its `linkRemoved`
- * removes the link here, without telling it back.
+ * offline for days, so the notice survives restarts), or for [RetiredP2PLink.NOTICE_LIFETIME] at most, also while
+ * the notice waits for the extension; only then is its connector deleted, with the password and the connection.
+ * The connector extension does the same when its user forgets the wallet: its `linkRemoved` removes the link here,
+ * without telling it back.
+ *
+ * Only connector extensions known to support iroh are told: the released one has no `linkRemoved`, and expects an
+ * interaction id on every wallet message.
  */
 @Singleton
 class LinkRemovalNotifier @Inject constructor(
     private val peerdroidClient: PeerdroidClient,
     private val p2PLinksRepository: P2PLinksRepository,
     private val retiredP2PLinksRepository: RetiredP2PLinksRepository,
+    private val transportSettings: RadixConnectTransportSettings,
     private val json: Json
 ) {
 
@@ -41,8 +48,7 @@ class LinkRemovalNotifier @Inject constructor(
 
     /**
      * Tells the connector extension of a retired link: opens the link, sends `linkRemoved` whenever it is connected
-     * until it is sent, then deletes its connector. Returns once done, or never if the extension never connects: the
-     * caller cancels it.
+     * until it is sent, then deletes its connector. Returns once done, or once the notice expired.
      */
     suspend fun deliver(link: RetiredP2PLink, p2pTransportProfile: P2pTransportProfile, nowMillis: Long = System.currentTimeMillis()) {
         val logId = link.logId()
@@ -51,10 +57,24 @@ class LinkRemovalNotifier @Inject constructor(
             finish(link)
             return
         }
+        if (link.connectorId !in transportSettings.irohCapableConnectionIds.first()) {
+            Timber.tag(LOG_TAG).i("🤖 $logId the connector extension does not know linkRemoved: deleting the connector untold")
+            finish(link)
+            return
+        }
 
         peerdroidClient.connect(p2pTransportProfile, link.connectionPassword).onFailure { error ->
             Timber.tag(LOG_TAG).w("🤖 $logId the removal notice could not open the link: ${error.javaClass.simpleName}")
         }
+        // The notice ends with its lifetime, also while it waits: the password and the connection are kept no longer.
+        val told = withTimeoutOrNull(link.millisUntilExpiry(nowMillis)) { tellUntilSent(link, logId) }
+        if (told == null) {
+            Timber.tag(LOG_TAG).i("🤖 $logId the removal notice expired while waiting for the connector: deleting it untold")
+        }
+        finish(link)
+    }
+
+    private suspend fun tellUntilSent(link: RetiredP2PLink, logId: String) {
         while (true) {
             peerdroidClient.isConnectionOpen(link.connectorId).first { it }
             val sent = peerdroidClient.sendMessage(link.connectorId, linkRemovedMessage)
@@ -63,7 +83,6 @@ class LinkRemovalNotifier @Inject constructor(
                 // Over WebRTC "sent" is not "received": the connection stays up a moment, so that the
                 // message arrives before deleting the connector closes it.
                 delay(deliveryGrace)
-                finish(link)
                 return
             }
             Timber.tag(LOG_TAG).w(

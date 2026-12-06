@@ -37,7 +37,7 @@ internal fun DataChannel.eventFlow(): Flow<DataChannelMessage> = callbackFlow {
                     val message = decodeAndParsePackageFromJson(jsonString)
                     trySend(message)
                 } catch (exception: Exception) {
-                    // The type only: the error may quote the package, part of a message.
+                    // The error type only, to keep log lines short.
                     Timber.e("📯 an error occurred while decoding the package 📦: ${exception.javaClass.simpleName} ⬅")
                     trySend(DataChannelMessage.UnknownError(message = "error occurred while decoding the package"))
                 }

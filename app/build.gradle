@@ -61,8 +61,8 @@ android {
         applicationId "io.github.genkipool.radixwallet.iroh"
         minSdk rootProject.ext.minSdk
         targetSdk rootProject.ext.targetSdk
-        versionCode 98
-        versionName "1.23.0-iroh.1"
+        versionCode 99
+        versionName "1.23.0-iroh.2"
         buildConfigField "boolean", "DEBUG_MODE", "true"
         buildConfigField "boolean", "CRASH_REPORTING_AVAILABLE", "false"
         buildConfigField "boolean", "EXPERIMENTAL_FEATURES_ENABLED", "true"

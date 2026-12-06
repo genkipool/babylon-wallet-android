@@ -13,6 +13,7 @@ import io.ktor.client.plugins.logging.Logging
 import io.ktor.client.plugins.websocket.WebSockets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -94,11 +95,14 @@ object PeerdroidConnectorModule {
     internal fun provideWebRtcPeerdroidConnector(
         @ApplicationContext applicationContext: Context,
         @ApplicationScope applicationScope: CoroutineScope,
-        @IoDispatcher ioDispatcher: CoroutineDispatcher
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        settings: RadixConnectTransportSettings
     ): PeerdroidConnector = PeerdroidConnectorImpl(
         applicationContext = applicationContext,
         applicationScope = applicationScope,
-        ioDispatcher = ioDispatcher
+        ioDispatcher = ioDispatcher,
+        // A link that has connected over iroh has a connector extension with the iroh build, which knows them.
+        understandsWalletNotices = { connectionId -> connectionId in settings.irohCapableConnectionIds.first() }
     )
 
     /**

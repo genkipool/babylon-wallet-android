@@ -25,6 +25,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import rdx.works.peerdroid.data.RadixConnectTransportSettings
 import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.seconds
 
@@ -50,11 +51,16 @@ class LinkRemovalNotifierTest {
         every { observeRetiredP2PLinks() } returns retiredLinks
     }
     private val p2PLinksRepository = mockk<P2PLinksRepository>()
+    private val irohCapable = MutableStateFlow(setOf(retiredLink.connectorId))
+    private val transportSettings = mockk<RadixConnectTransportSettings> {
+        every { irohCapableConnectionIds } returns irohCapable
+    }
 
     private val sut = LinkRemovalNotifier(
         peerdroidClient = peerdroidClient,
         p2PLinksRepository = p2PLinksRepository,
         retiredP2PLinksRepository = retiredP2PLinksRepository,
+        transportSettings = transportSettings,
         json = Json { ignoreUnknownKeys = true }
     )
 
@@ -76,6 +82,19 @@ class LinkRemovalNotifierTest {
         coVerify { peerdroidClient.deleteLink(password) }
         coVerify { retiredP2PLinksRepository.forget(retiredLink.connectorId) }
         assertTrue(delivery.isCompleted)
+    }
+
+    @Test
+    fun `a connector extension not known to support iroh is not told, and its connector is deleted at once`() = runTest {
+        irohCapable.value = emptySet()
+        connected.value = true
+
+        sut.deliver(retiredLink, P2pTransportProfile.sample(), nowMillis = NOW)
+
+        assertTrue(sent.isEmpty())
+        coVerify(exactly = 0) { peerdroidClient.connect(any(), any()) }
+        coVerify { peerdroidClient.deleteLink(password) }
+        coVerify { retiredP2PLinksRepository.forget(retiredLink.connectorId) }
     }
 
     @Test
@@ -101,11 +120,26 @@ class LinkRemovalNotifierTest {
 
     @Test
     fun `an expired notice deletes the connector without opening the link`() = runTest {
-        sut.deliver(retiredLink, P2pTransportProfile.sample(), nowMillis = NOW + 30.days.inWholeMilliseconds)
+        sut.deliver(retiredLink, P2pTransportProfile.sample(), nowMillis = NOW + 7.days.inWholeMilliseconds)
 
         coVerify(exactly = 0) { peerdroidClient.connect(any(), any()) }
         coVerify { peerdroidClient.deleteLink(password) }
         coVerify { retiredP2PLinksRepository.forget(retiredLink.connectorId) }
+    }
+
+    @Test
+    fun `a notice that expires while it waits for the connector extension deletes the connector untold`() = runTest {
+        val delivery = launch { sut.deliver(retiredLink, P2pTransportProfile.sample(), nowMillis = NOW + 6.days.inWholeMilliseconds) }
+        runCurrent()
+        coVerify(exactly = 0) { peerdroidClient.deleteLink(any()) }
+
+        advanceTimeBy(1.days.inWholeMilliseconds + 1)
+        runCurrent()
+
+        assertTrue(sent.isEmpty())
+        coVerify { peerdroidClient.deleteLink(password) }
+        coVerify { retiredP2PLinksRepository.forget(retiredLink.connectorId) }
+        assertTrue(delivery.isCompleted)
     }
 
     @Test

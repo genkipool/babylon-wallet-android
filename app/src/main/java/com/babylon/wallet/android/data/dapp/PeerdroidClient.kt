@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.shareIn
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
 import rdx.works.peerdroid.data.PeerdroidConnector
 import rdx.works.peerdroid.di.IoDispatcher
 import rdx.works.peerdroid.domain.ConnectionIdHolder
@@ -48,7 +49,8 @@ interface PeerdroidClient {
     val openConnectionIds: Flow<Set<String>>
 
     /** Whether the connector of this link is connected, as it changes. */
-    fun isConnectionOpen(remoteConnectorId: String): Flow<Boolean>
+    fun isConnectionOpen(remoteConnectorId: String): Flow<Boolean> =
+        openConnectionIds.map { connectorIds -> remoteConnectorId in connectorIds }.distinctUntilChanged()
 
     suspend fun connect(
         p2pTransportProfile: P2pTransportProfile,
@@ -153,7 +155,7 @@ class PeerdroidClientImpl @Inject constructor(
                 messageInJsonString = messageFromRemoteClient.messageInJsonString
             )
         }.catch { exception ->
-            // The type only: the message of a parsing error may quote the incoming message.
+            // The error type only, to keep log lines short.
             Timber.tag(LOG_TAG).e("🤖 stopped reading incoming messages: ${exception.javaClass.simpleName}")
         }
         .cancellable()
@@ -275,11 +277,15 @@ class PeerdroidClientImpl @Inject constructor(
         )
     }
 
+    // Exactly `{"discriminator":"linkRemoved"}`: a message with anything else in it (e.g. a dApp request that happens to
+    // carry that discriminator) is not a removal, as the app's lenient Json would otherwise decode it as one.
     private fun isLinkRemoved(messageInJsonString: String): Boolean = runCatching {
-        json.decodeFromString<ConnectorExtensionExchangeInteraction>(messageInJsonString)
-    }.getOrNull() == ConnectorExtensionExchangeInteraction.LinkRemoved
+        json.parseToJsonElement(messageInJsonString).jsonObject.keys == setOf(DISCRIMINATOR_KEY) &&
+            json.decodeFromString<ConnectorExtensionExchangeInteraction>(messageInJsonString) ==
+            ConnectorExtensionExchangeInteraction.LinkRemoved
+    }.getOrDefault(false)
 
-    // The types of the errors only: a parsing error may quote the message.
+    // The error types only, to keep log lines short.
     private fun parseLedgerInteraction(link: String, messageInJsonString: String): IncomingMessage = runCatching {
         val interaction = json.decodeFromString<LedgerInteractionResponse>(messageInJsonString)
         interaction.toDomainModel()
@@ -308,6 +314,7 @@ class PeerdroidClientImpl @Inject constructor(
 
     private companion object {
         const val LOG_TAG = "RadixConnect"
+        const val DISCRIMINATOR_KEY = "discriminator"
     }
 
     private suspend fun sendFailureResponseToDApp(

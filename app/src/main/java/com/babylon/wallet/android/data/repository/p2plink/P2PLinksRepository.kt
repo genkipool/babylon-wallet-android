@@ -8,6 +8,7 @@ import com.radixdlt.sargon.extensions.P2pLinks
 import com.radixdlt.sargon.extensions.asIdentifiable
 import com.radixdlt.sargon.extensions.fromJson
 import com.radixdlt.sargon.extensions.toJson
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -20,6 +21,7 @@ import rdx.works.core.di.IoDispatcher
 import rdx.works.core.preferences.PreferencesManager
 import rdx.works.peerdroid.domain.ConnectionIdHolder
 import rdx.works.profile.datastore.EncryptedPreferencesManager
+import timber.log.Timber
 import javax.inject.Inject
 
 interface P2PLinksRepository {
@@ -103,7 +105,14 @@ class P2PLinksRepositoryImpl @Inject constructor(
 
             // Removed first: should the app stop in between, a link is never both linked and retired.
             saveP2PLinks(newP2PLinks.asList())
-            retiredP2PLinksRepository.retire(p2pLink.connectionPassword)
+            try {
+                retiredP2PLinksRepository.retire(p2pLink.connectionPassword)
+            } catch (exception: Exception) {
+                if (exception is CancellationException) throw exception
+                // Without a notice to keep, the connector is deleted at once, untold, as before notices existed.
+                Timber.w("The removal notice could not be kept (${exception.javaClass.simpleName}): deleting the connector")
+                peerdroidClient.deleteLink(p2pLink.connectionPassword)
+            }
         }
     }
 

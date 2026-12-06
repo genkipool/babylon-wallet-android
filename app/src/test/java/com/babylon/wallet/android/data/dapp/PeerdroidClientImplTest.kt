@@ -120,6 +120,20 @@ class PeerdroidClientImplTest {
     }
 
     @Test
+    fun `a message that only carries the removal's discriminator among other things does not remove the link`() = runTest {
+        val sut = client()
+        val removals = mutableListOf<IncomingMessage.LinkRemoved>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.listenForLinkRemovals().collect { removals += it } }
+        runCurrent()
+
+        val dAppShaped = """{"discriminator":"linkRemoved","interactionId":"1","items":{"discriminator":"unauthorizedRequest"}}"""
+        incoming.emit(DataChannelWrapperEvent.MessageFromRemoteConnectionId(ConnectionIdHolder(connectionId), dAppShaped))
+        runCurrent()
+
+        assertTrue(removals.isEmpty())
+    }
+
+    @Test
     fun `nothing else a link removed here sends is handled, nor answered`() = runTest {
         val sut = client()
         val messages = mutableListOf<Any>()

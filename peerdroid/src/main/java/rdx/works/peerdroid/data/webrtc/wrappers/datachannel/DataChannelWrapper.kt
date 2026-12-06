@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.flowOn
@@ -41,20 +42,36 @@ data class DataChannelWrapper(
     }
 
     // One message at a time on the channel, all its packages together: the connector extension reassembles one
-    // message at a time and drops the packages of another that arrive in between, and a message left half sent keeps
-    // it from reading any later one. So nothing else is sent while a message's packages go out, and a message whose
-    // first package went out is finished even if its caller is cancelled.
+    // message at a time, so the packages of two messages sent at once interleave and one of them is lost, and a
+    // message left half sent (its sender cancelled after the first package) keeps it from reading later ones.
     private val sending = Mutex()
 
     /**
      * Sends [message] in chunks. Fails with [MessageNotSentException] when the data channel did not take its first
      * package (closed, or its send buffer is full), since the connector extension then cannot have received anything.
+     *
+     * The link is reported open as soon as its peer connection is, which can be a few milliseconds before the data
+     * channel itself: a message sent then (the account list, as the link opens) waits for the channel to open.
      */
     suspend fun sendMessage(message: String): Result<Unit> = sending.withLock {
+        // A caller that gives up while the channel opens leaves; once the first package goes, the message is finished.
+        awaitOpenChannel()
         withContext(NonCancellable) { sendChunked(message) }
     }
 
+    private suspend fun awaitOpenChannel() {
+        var waitedMs = 0L
+        // A disposed channel throws on state(): it is not opening, and the send then fails as before.
+        while (runCatching { webRtcDataChannel.state() }.getOrNull() == DataChannel.State.CONNECTING &&
+            waitedMs < OPEN_TIMEOUT_MS
+        ) {
+            delay(OPEN_POLL_MS)
+            waitedMs += OPEN_POLL_MS
+        }
+    }
+
     private suspend fun sendChunked(message: String): Result<Unit> {
+        var packagesSent = 0
         return try {
             val listOfPackages = splitMessage(messageInByteArray = message.toByteArray())
             listOfPackages.forEachIndexed { index, packageDto ->
@@ -67,25 +84,34 @@ data class DataChannelWrapper(
                     if (!send(packageDto = metadata)) {
                         return Result.failure(MessageNotSentException(rejectedPackageReason()))
                     }
+                    packagesSent++
                 } else {
                     val chunk = packageDto as PackageDto.Chunk
                     if (!send(packageDto = chunk)) {
                         // Part of the message is out: it must not be sent again over another transport.
                         return Result.failure(IllegalStateException("${rejectedPackageReason()} after $index packages"))
                     }
+                    packagesSent++
                 }
             }
             Result.success(Unit)
         } catch (iobe: IndexOutOfBoundsException) {
             Timber.e("📯 failed to wrap byte array to byte buffer: ${iobe.describe()}❗")
-            Result.failure(Throwable("failed to wrap byte array to byte buffer: ${iobe.localizedMessage}"))
+            Result.failure(sendFailure(packagesSent, "failed to wrap byte array to byte buffer: ${iobe.localizedMessage}", iobe))
         } catch (exception: Exception) {
             if (exception is CancellationException) {
                 throw exception
             }
             Timber.e("📯 failed to convert and send the message: ${exception.describe()}❗")
-            Result.failure(Throwable("failed to send message with exception: ${exception.localizedMessage}"))
+            Result.failure(sendFailure(packagesSent, "failed to send message with exception: ${exception.localizedMessage}", exception))
         }
+    }
+
+    // Before the first package was taken (e.g. the channel is disposed), nothing of the message went out.
+    private fun sendFailure(packagesSent: Int, reason: String, cause: Throwable): Exception = if (packagesSent == 0) {
+        MessageNotSentException(reason, cause)
+    } else {
+        IllegalStateException("$reason after $packagesSent packages", cause)
     }
 
     private fun rejectedPackageReason(): String {
@@ -267,5 +293,10 @@ data class DataChannelWrapper(
             "📯 ${this.webRtcDataChannel} state: ${this.webRtcDataChannel.state()}, for remote connector: " +
                 "${connectionIdHolder.logId} and with remote client id ${this.webRtcDataChannel.label()}"
         )
+    }
+
+    private companion object {
+        const val OPEN_POLL_MS = 20L
+        const val OPEN_TIMEOUT_MS = 5_000L
     }
 }
