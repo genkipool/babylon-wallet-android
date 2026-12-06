@@ -68,6 +68,9 @@ class DataChannelWrapperReceiveTest {
             }
         }
         while (!observer.isCaptured) delay(10)
+        // Loads Sargon's native library (it hashes the messages) before anything is timed: a cold load of a
+        // debug build of it can take longer than the waits below.
+        splitMessage("warm-up".toByteArray())
 
         // The wallet starts sending a message and the channel is slow.
         val outgoing = async(Dispatchers.Default) { wrapper.sendMessage("""{"answer":"${"w".repeat(50_000)}"}""") }

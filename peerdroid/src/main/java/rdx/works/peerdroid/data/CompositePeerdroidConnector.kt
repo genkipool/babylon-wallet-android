@@ -446,7 +446,7 @@ internal class CompositePeerdroidConnector(
                     runCatchingCancellable { settings.rememberIrohSupport(connectionId) }
                         .onSuccess {
                             val line = "🔀 ${connectionId.logId} iroh support learned: its iroh session connected"
-                            logThrottle.log(connectorId, line) { RadixConnectLog.i(it) }
+                            logThrottle.log(connectorId, line) { message -> RadixConnectLog.i(message) }
                         }
                         .onFailure { error ->
                             RadixConnectLog.w("🔀 ${connectionId.logId} failed to remember iroh support: ${error.javaClass.simpleName}")

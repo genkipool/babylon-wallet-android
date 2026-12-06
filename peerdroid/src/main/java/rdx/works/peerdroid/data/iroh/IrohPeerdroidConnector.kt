@@ -832,7 +832,7 @@ internal class IrohPeerdroidConnector(
                     // Network changes arrive in bursts (available, link properties...), often together with the app
                     // coming to the foreground: each session checks its connection once per burst.
                     delay(NETWORK_CHANGE_DEBOUNCE)
-                    val batch = reasons.toSortedSet().also { reasons.removeAll(it) }
+                    val batch = reasons.toSortedSet().also { taken -> reasons.removeAll(taken) }
                     // Not cut short by the next burst: that one waits for this check to end.
                     withContext(NonCancellable) { notifyNetworkChanged(batch) }
                 }

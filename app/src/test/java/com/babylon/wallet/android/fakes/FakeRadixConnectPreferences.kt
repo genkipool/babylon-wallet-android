@@ -45,4 +45,20 @@ class FakeRadixConnectPreferences(
     override suspend fun clearIrohCapableConnectionIds() {
         irohCapableConnectionIdsState.value = emptySet()
     }
+
+    val irohLinkMemories = mutableMapOf<String, String>()
+
+    override suspend fun irohLinkMemory(connectionId: String): String? = irohLinkMemories[connectionId]
+
+    override suspend fun setIrohLinkMemory(connectionId: String, memory: String) {
+        irohLinkMemories[connectionId] = memory
+    }
+
+    override suspend fun removeIrohLinkMemory(connectionId: String) {
+        irohLinkMemories.remove(connectionId)
+    }
+
+    override suspend fun clearIrohLinkMemories() {
+        irohLinkMemories.clear()
+    }
 }
